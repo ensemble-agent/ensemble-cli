@@ -133,6 +133,10 @@ export interface Conversation {
   endedAt?: number | null;
   removeAfterAt?: number | null;
   pinned?: boolean;
+  shareMode?: 'off' | 'public' | 'registered' | string | null;
+  shareToken?: string | null;
+  shareExpiresAt?: number | null;
+  shareOneTime?: boolean | null;
   messageCount?: number;
   isRunning?: boolean;
   createdAt: number;
@@ -305,8 +309,8 @@ export interface ConversationDetail {
   conversation: Conversation;
   messages: ChatMessage[];
   runtimeState: SessionRuntimeState | null;
-  forwards?: unknown[];
-  artifacts?: unknown[];
+  forwards?: PortForward[];
+  artifacts?: ArtifactItem[];
   contextUsage?: ConversationContextUsage | null;
 }
 
@@ -357,6 +361,7 @@ export type WsClientMessage =
   | { type: 'end_chat'; conversationId: string };
 
 export type WsServerMessage =
+  | { type: 'messages_replaced'; conversationId: string; messages: ChatMessage[] }
   | { type: 'session_state'; state: SessionRuntimeState }
   | { type: 'container_progress'; conversationId: string; progress: ContainerProgress }
   | { type: 'message_created'; message: ChatMessage }
@@ -439,3 +444,237 @@ export function isPermissionPolicy(value: unknown): value is PermissionPolicy {
 export function isThinkingLevel(value: unknown): value is ThinkingLevel {
   return typeof value === 'string' && (THINKING_LEVELS as string[]).includes(value);
 }
+
+export interface Project {
+  id: string;
+  userId: string;
+  name: string;
+  description: string;
+  instructions: string;
+  chatCount?: number;
+  fileCount?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WorkspaceFileEntry {
+  name: string;
+  path: string;
+  isDirectory: boolean;
+  size: number;
+  modifiedAt: number;
+}
+
+export interface WorkspaceFileContent {
+  path: string;
+  name: string;
+  size: number;
+  modifiedAt: number;
+  mimeType: string;
+  isBinary: boolean;
+  tooLarge: boolean;
+  content: string;
+}
+
+export interface PortForward {
+  id: string;
+  userId: string;
+  conversationId: string;
+  containerName: string;
+  containerPort: number;
+  label: string;
+  publicAccess: boolean;
+  shareToken: string;
+  status: 'active' | 'stopped';
+  expiresAt?: number | null;
+  createdAt: number;
+}
+
+export interface DetectedContainerPort {
+  port: number;
+  address: string;
+  processName: string;
+  isHttp: boolean;
+  title?: string | null;
+  loopbackOnly?: boolean;
+  forwardId?: string | null;
+}
+
+export interface CustomPrompt {
+  id: string;
+  ownerUserId: string;
+  isGlobal: boolean;
+  accessScope: string;
+  name: string;
+  slug: string;
+  description: string;
+  content: string;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CustomSkill {
+  id: string;
+  ownerUserId: string;
+  isGlobal: boolean;
+  accessScope: string;
+  name: string;
+  slug: string;
+  description: string;
+  instructions: string;
+  enabled: boolean;
+  userDisabled?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AgentConfig {
+  id: string;
+  ownerUserId: string;
+  isGlobal: boolean;
+  accessScope: string;
+  name: string;
+  description: string;
+  iconKey: string;
+  providerGroup?: string | null;
+  baseModelId: string;
+  baseModelDisplayName?: string;
+  systemPrompt: string;
+  temperature?: number | null;
+  defaultThinkingLevel?: ThinkingLevel | null;
+  defaultPermissionPolicy?: PermissionPolicy | null;
+  thinkingLevels?: ThinkingLevel[] | null;
+  enabledTools?: Record<string, unknown>;
+  enabled: boolean;
+  files?: Array<{ id: string; filename: string; size: number; mimeType: string; createdAt: number }>;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface McpToolSummary {
+  name: string;
+  description?: string;
+}
+
+export interface McpCredentialField {
+  key: string;
+  label: string;
+  target: string;
+  headerName?: string;
+  envName?: string;
+  secret?: boolean;
+  placeholder?: string;
+  required?: boolean;
+}
+
+export interface UserMcpServerView {
+  id: string;
+  ownerUserId?: string | null;
+  isPersonal?: boolean;
+  installed?: boolean;
+  url?: string | null;
+  name: string;
+  description: string;
+  transport: string;
+  authMode: string;
+  credentialFields: McpCredentialField[];
+  defaultEnabled: boolean;
+  userStatus: string;
+  accountLabel?: string | null;
+  userDisabled?: boolean;
+  tools: McpToolSummary[];
+  lastError?: string | null;
+}
+
+export interface McpMarketplaceItem {
+  id: string;
+  name: string;
+  description: string;
+  transport: string;
+  authMode: string;
+  credentialFields: McpCredentialField[];
+  tools: McpToolSummary[];
+  installed: boolean;
+  accessScope: string;
+  lastStatus?: string;
+  lastError?: string | null;
+}
+
+export interface McpOAuthFlowState {
+  flowId: string;
+  serverId: string;
+  serverName: string;
+  userId: string;
+  phase: string;
+  authorizationUrl?: string | null;
+  message?: string | null;
+  error?: string | null;
+  expiresAt: number;
+}
+
+export interface AdminUserSummary extends UserPublic {
+  conversationCount: number;
+  messageCount: number;
+  containersRunning: number;
+  containersStopped: number;
+  diskUsageBytes: number;
+  lastActiveAt: number | null;
+}
+
+export interface ManagedContainerInfo {
+  name: string;
+  image: string;
+  status: string;
+  conversationId: string;
+  userId: string;
+  providerId: string;
+  removeAfterAt?: number | null;
+  createdAt: string;
+}
+
+export interface RegistryAgent {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  icon?: string;
+  website?: string;
+  repository?: string;
+  authors?: string[];
+  license?: string;
+  distributionKinds: string[];
+  supportedOnCurrentPlatform: boolean;
+  installedVersion?: string | null;
+}
+
+export interface LogEntry {
+  timestamp?: string | number;
+  level?: string;
+  category?: string;
+  message?: string;
+  [key: string]: unknown;
+}
+
+export interface SiteSettings {
+  allowRegistration?: boolean;
+  deviceControlEnabled?: boolean;
+  deviceToolTimeoutMs?: number;
+  deviceAllowedTools?: string[] | null;
+  workspaceExplorerEnabled?: boolean;
+  artifactsEnabled?: boolean;
+  customAgentsEnabled?: boolean;
+  customMcpEnabled?: boolean;
+  customPromptsEnabled?: boolean;
+  customSkillsEnabled?: boolean;
+  projectsEnabled?: boolean;
+  mcpMarketplaceEnabled?: boolean;
+  userCustomMcpEnabled?: boolean;
+  allowUserInternalMcpUrls?: boolean;
+  chatSharingEnabled?: boolean;
+  allowPublicChatSharing?: boolean;
+  fileUploadsEnabled?: boolean;
+  [key: string]: unknown;
+}
+
+export type AdminRecord = Record<string, unknown> & { id?: string; name?: string };

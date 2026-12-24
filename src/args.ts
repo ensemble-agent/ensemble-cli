@@ -306,9 +306,18 @@ export const ROOT_COMMANDS: CommandSpec[] = [
     ],
   },
   {
+    name: 'tui',
+    aliases: ['ui'],
+    summary: 'Open the full-screen TUI with remote device control',
+    usage: 'ensemble tui',
+    description:
+      'Launches the full-screen terminal workspace: conversations sidebar, streaming chat, model/agent picker, permissions, workspace files, artifacts, port forwards, settings, admin panel, and local device remote control.\nRunning "ensemble" with no arguments launches this TUI on a TTY.',
+    examples: ['ensemble', 'ensemble tui'],
+  },
+  {
     name: 'chat',
     aliases: ['repl', 'interactive'],
-    summary: 'Start an interactive streaming REPL',
+    summary: 'Start a line-based streaming REPL',
     usage: 'ensemble chat [conversationId] [options]',
     description:
       'Opens a streaming terminal chat. Resumes a conversation with a positional id, -c, or --continue; otherwise creates a new one on first prompt.\nType /help inside the REPL for commands; Ctrl+C cancels an active reply or exits when idle.',
@@ -587,7 +596,7 @@ export function formatRootHelp(theme: Theme): string {
   lines.push('');
   lines.push(theme.cyan(theme.bold('  Usage')));
   lines.push('    ensemble [global options] <command> [options]');
-  lines.push('    ensemble                      Start interactive chat (on a TTY)');
+  lines.push('    ensemble                      Open the full-screen TUI (on a TTY)');
   lines.push('');
   lines.push(theme.cyan(theme.bold('  Commands')));
   const commandRows = ROOT_COMMANDS.map((cmd) => {
@@ -603,6 +612,7 @@ export function formatRootHelp(theme: Theme): string {
   lines.push('    ensemble login alice');
   lines.push('    ensemble models --provider Ensemble');
   lines.push('    ensemble prompt "Plan a small web app" --model sandbox-pro');
+  lines.push('    ensemble tui');
   lines.push('    ensemble chat conv_abc123');
   lines.push('    echo "Summarize README" | ensemble prompt --json');
   lines.push('');

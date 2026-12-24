@@ -411,18 +411,6 @@ export function renderWordmark(theme: Theme): string {
   return theme.gradient('Ensemble');
 }
 
-export function renderMiniMark(theme: Theme): string {
-  // Compact stacked-chevron mark echoing the Ensemble icon.
-  const lines = ['  ╱╲  ', ' ╱╲╱╲ ', '╱╲╱╲╱╲'];
-  if (!theme.enabled) {
-    return lines.map((l) => l.trimEnd()).join('\n');
-  }
-  return [
-    theme.mint(lines[0]),
-    theme.cyan(lines[1]),
-    theme.indigo(lines[2]),
-  ].join('\n');
-}
 
 export function statusGlyph(status: string, theme: Theme): string {
   switch (status) {

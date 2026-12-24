@@ -2,6 +2,7 @@ import type { EnsembleApi } from './api.js';
 import type { EnsembleWs } from './ws.js';
 import type { StreamRenderer } from './renderer.js';
 import type {
+  ChatAttachment,
   ChatMessage,
   Conversation,
   ConversationContextUsage,
@@ -45,6 +46,7 @@ export interface SendPromptOptions {
   thinkingLevel?: ThinkingLevel | null;
   deliveryMode?: 'steer' | 'queue';
   modelName?: string | null;
+  attachments?: ChatAttachment[];
 }
 
 export interface ChatSessionOptions {
@@ -278,6 +280,9 @@ export class ChatSession {
             type: 'send_prompt',
             conversationId,
             content,
+            ...(options.attachments && options.attachments.length > 0
+              ? { attachments: options.attachments }
+              : {}),
             modelEntryId,
             permissionPolicy,
             thinkingLevel: thinkingLevel ?? undefined,
