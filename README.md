@@ -21,6 +21,37 @@ Command-line client for [Ensemble](https://github.com/ensemble-agent/ensemble), 
 
 ## Install
 
+### Standalone binary (no Node.js required)
+
+macOS / Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ensemble-agent/ensemble-cli/main/scripts/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/ensemble-agent/ensemble-cli/main/scripts/install.ps1 | iex
+```
+
+The installers download the matching binary for your OS/architecture from the latest [GitHub release](https://github.com/ensemble-agent/ensemble-cli/releases), verify `SHA256SUMS`, and install `ensemble` to `~/.local/bin` (Windows: `%LOCALAPPDATA%\ensemble\bin`). Linux and macOS are supported on x64 and arm64; Windows is supported on x64 and arm64.
+
+- Pin a release: `ENSEMBLE_VERSION=v0.1.0`
+- Choose an install directory: `ENSEMBLE_INSTALL_DIR=/usr/local/bin` (writable locations; use `sudo` only if needed)
+- Use a mirror: `ENSEMBLE_BASE_URL=https://mirror.example/ensemble-cli/releases`
+
+Example with overrides:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ensemble-agent/ensemble-cli/main/scripts/install.sh \
+  | ENSEMBLE_VERSION=v0.1.0 ENSEMBLE_INSTALL_DIR="$HOME/.local/bin" sh
+```
+
+If the install directory is not on `PATH`, the installer prints the `export PATH=...` line to add.
+
+### Install with Node.js
+
 Requires Node.js 20 or newer.
 
 ```bash
@@ -207,6 +238,9 @@ npm run typecheck   # tsc --noEmit
 npm run build       # emits dist/ and marks dist/cli.js executable
 npm test            # builds, then runs node --test tests/*.test.mjs
 npm run check       # typecheck + tests
+npm run build:binaries  # optional: standalone binaries via Bun (see below)
 ```
 
-The test suite covers argument parsing, config/session storage and permissions, model resolution, API error handling, permission prompts, stream rendering, reconnect/resync behavior with a mock WebSocket server, and end-to-end CLI flows against an in-process fake Ensemble server implementing the real `/api` and `/ws` protocol. CI runs the same checks on Node 20 and 24 via [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+The test suite covers argument parsing, config/session storage and permissions, model resolution, API error handling, permission prompts, stream rendering, reconnect/resync behavior with a mock WebSocket server, and end-to-end CLI flows against an in-process fake Ensemble server implementing the real `/api` and `/ws` protocol. CI runs the same checks on Node 20 and 24 plus a standalone binary/installer smoke job via [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+
+Standalone binaries are built with [Bun](https://bun.sh) (`scripts/build-binaries.sh`) for Linux, macOS, and Windows on x64 and arm64. Pushing a `v*` tag runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which tests the build, smoke-tests the Linux binary, uploads all archives with `SHA256SUMS`, and publishes the GitHub release consumed by the one-line installers.
