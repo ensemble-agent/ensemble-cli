@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Ensemble mark">
+  <defs>
+    <linearGradient id="ensMark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="50%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#ensMark)" d="M32 9 53 20.9v6.3L32 15.3 11 27.2v-6.3L32 9Zm0 12.8 21 11.9V40L32 28.1 11 40v-6.3l21-11.9Zm0 12.9 21 11.9v6.3L32 41 11 52.9v-6.3l21-11.9Z"/>
+</svg>

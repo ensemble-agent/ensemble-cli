@@ -1,2 +1,212 @@
-# ensemble-cli
-Command-line client for Ensemble — self-hosted AI workspace for ACP harnesses and direct APIs. Inspired by T3 Code and LibreChat.
+<p align="center">
+  <img src="assets/icon.svg" width="96" height="96" alt="Ensemble icon">
+</p>
+
+<h1 align="center">Ensemble CLI</h1>
+
+<p align="center">
+  <strong>Many agents. One workspace.</strong><br>
+  Terminal client for Ensemble — self-hosted, multi-user AI workspace for official ACP harnesses and direct APIs.
+</p>
+
+Command-line client for [Ensemble](https://github.com/ensemble-agent/ensemble), usable both as an interactive streaming chat and through scriptable subcommands. Inspired by [T3 Code](https://github.com/pingdotgg/t3code) and [LibreChat](https://github.com/LibreChat-AI/LibreChat); independent and unaffiliated with either project.
+
+- Streams thoughts, plans, tool calls, container progress, and final answers.
+- Handles ACP permission requests interactively with numbered allow/decline choices.
+- Talks to the real Ensemble protocol: cookie sessions, `/api/*` routes, and the authenticated `/ws` WebSocket.
+- Supports models, providers, and custom agents returned by `/api/models`.
+- Stores session cookies separately from settings with `0600` permissions.
+- Reconnects automatically mid-turn and resynchronizes streamed responses.
+- Ships a clean non-interactive `prompt` mode with JSON output, stdin input, and sensible exit codes.
+
+## Install
+
+Requires Node.js 20 or newer.
+
+```bash
+git clone https://github.com/ensemble-agent/ensemble-cli.git
+cd ensemble-cli
+npm ci
+npm run build
+npm link          # makes the `ensemble` command available globally
+```
+
+Or run directly without linking:
+
+```bash
+node dist/cli.js --help
+```
+
+## Quick start
+
+```bash
+# Point at your Ensemble server (or use --server / ENSEMBLE_SERVER)
+ensemble config set server http://localhost:3001
+
+# First account on a fresh server becomes admin; otherwise sign in
+ensemble register --username alice --email alice@example.com
+ensemble login alice
+
+# Verify the session and inspect available models/agents
+ensemble whoami
+ensemble models
+
+# Start an interactive streaming chat
+ensemble chat
+```
+
+If you pass `--server` to `login`/`register` and no default server is configured yet, the CLI saves that server as your default.
+
+## Interactive chat
+
+```bash
+ensemble chat                    # new conversation on first prompt
+ensemble chat conv_abc123        # resume a conversation
+ensemble chat --continue         # resume the most recently updated conversation
+ensemble chat --model sandbox-pro --policy auto-read --thinking high
+```
+
+Inside the REPL:
+
+| Command | Purpose |
+| --- | --- |
+| `/help` | Show REPL commands |
+| `/new [model]` | Start a new chat, optionally switching model |
+| `/list`, `/open <#\|id>` | List and resume conversations |
+| `/history [n]` | Show recent messages (`all` for everything) |
+| `/model [query\|#]`, `/agents`, `/models [all]` | List or select models and agents |
+| `/policy [policy]` | Show or set `ask`, `auto-read`, or `auto-all` |
+| `/thinking [level]` | Show or set the thinking level |
+| `/title [text]`, `/info`, `/compact`, `/end`, `/delete` | Manage the current chat |
+| `/clear`, `/quit` | Clear the screen or exit |
+
+Unknown `/commands` (for example ACP slash commands such as `/plan` or `/permission`) are sent to the model as prompts.
+
+When a tool asks for approval, the CLI shows the tool call and options:
+
+```text
+Permission required: Verify isolated ACP permission gate
+  workspace/verify_gate · execute · call_x473b1
+  Input: `{"cwd":"/workspace"}`
+  1) Allow once (allow_once)
+  2) Allow in session (allow_always)
+  3) Decline (reject_once)
+Choose 1-3 (y=allow once, a=allow always, n=decline, default n):
+```
+
+Press Enter for the safe default (`n`, decline), or answer `y`, `a`, `n`, or an option number/id. `Ctrl+C` cancels an active reply; when idle it exits. `Ctrl+C` again during a turn exits immediately with code `130`.
+
+## Scripting and non-interactive prompts
+
+```bash
+ensemble prompt "Summarize this repository"
+ensemble prompt -c conv_abc123 "Add tests" --model sandbox-pro
+echo "Explain server/index.ts" | ensemble prompt --json
+ensemble prompt --stdin "Extra context" <<'EOF'
+Pasted notes...
+EOF
+```
+
+`prompt` creates a new conversation by default, or resumes one with `-c/--conversation` or `--continue`. By default:
+
+- The answer streams to **stdout**.
+- Thoughts, tool calls, plans, progress, and permission decisions stream to **stderr**, so stdout stays pipeable.
+- `--json` prints a single structured result to stdout and suppresses streaming output:
+
+```json
+{
+  "conversationId": "conv_abc123",
+  "messageId": "msg_a_...",
+  "modelEntryId": "model-ensemble-sandbox-pro",
+  "modelDisplayName": "Ensemble Sandbox Pro",
+  "permissionPolicy": "ask",
+  "thinkingLevel": "high",
+  "content": "...",
+  "thought": "...",
+  "toolCalls": [],
+  "plan": [],
+  "permissions": [],
+  "stopReason": "end_turn",
+  "error": null,
+  "cancelled": false
+}
+```
+
+Useful flags:
+
+- `--on-permission prompt|allow|deny` — answer ACP permission requests (default: `prompt` on a TTY, `deny` when non-interactive or `--json`).
+- `--quiet` — hide thoughts/tools/plans/status while keeping the answer.
+- `--no-thoughts`, `--no-tools` — hide only those metadata blocks.
+- `--policy`, `--thinking`, `--model`, `--agent`, `--title` — override conversation settings.
+- `--json` — final structured result; scripts should prefer this over screen scraping.
+
+## Commands
+
+Run `ensemble <command> --help` for full options and examples.
+
+| Command | Description |
+| --- | --- |
+| `register`, `login`, `logout`, `whoami` | Account lifecycle and session management |
+| `health` | Check server connectivity and Docker availability |
+| `config [get\|set\|unset\|path]` | View or edit CLI settings and inspect paths |
+| `models [list\|use\|show\|commands]` | List/filter models, providers, and agents, set the default, inspect ACP slash commands |
+| `conversations [list\|show\|new\|update\|rename\|delete\|end\|cancel]` | Manage chats, including pinned titles, ending containers, and cancelling turns |
+| `prompt` | Send one prompt and stream the reply |
+| `chat` | Interactive REPL |
+| `version`, `help` | Version and help |
+
+Common aliases: `ensemble models --agents`, `ensemble models --provider Ensemble`, `ensemble models use sandbox-pro`, `ensemble chats ls`, `ensemble conversations rm <id> --yes`, `ensemble ask "..."`.
+
+## Configuration and authentication
+
+Settings live in `${XDG_CONFIG_HOME:-~/.config}/ensemble/config.json`; session cookies live separately in `credentials.json` with mode `0600` (directory `0700`). Override the location with `ENSEMBLE_CONFIG_DIR`.
+
+Config keys for `ensemble config set <key> <value>`:
+
+| Key | Aliases | Values |
+| --- | --- | --- |
+| `serverUrl` | `server`, `url` | `http://...` or `https://...` (optional path prefix) |
+| `defaultModelId` | `model`, `default-model` | A model or agent id/name |
+| `defaultPermissionPolicy` | `policy`, `permission-policy` | `ask`, `auto-read`, `auto-all` |
+| `defaultThinkingLevel` | `thinking`, `thinking-level` | `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` |
+| `color` | — | `auto`, `always`, `never` |
+
+Environment variables:
+
+- `ENSEMBLE_SERVER` — default server URL (overridden by `--server`).
+- `ENSEMBLE_SESSION` — session cookie value or `ensemble_session=...` pair.
+- `ENSEMBLE_COOKIE` — full cookie header (takes precedence over stored credentials).
+- `ENSEMBLE_PASSWORD` — password for `login`/`register` in scripts.
+- `ENSEMBLE_CONFIG_DIR` — config/credentials directory.
+- `ENSEMBLE_TIMEOUT_MS` — HTTP request timeout (default `30000`).
+- `NO_COLOR`, `FORCE_COLOR` — standard terminal color hints.
+
+The CLI never prints stored tokens. `logout` revokes the server session when reachable and clears the local session even if the server is offline.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success |
+| `1` | Runtime or API failure (turn error, HTTP error, invalid state) |
+| `2` | Usage error (bad command/flag/argument) |
+| `3` | Authentication required or failed |
+| `4` | Server unreachable / connection failure |
+| `5` | Cancelled/stopped turn (non-interrupt) |
+| `130` | Interrupted by `Ctrl+C` / `SIGINT` |
+
+## Terminal output
+
+The CLI uses the Ensemble palette (Ink `#090D16`, Night `#111827`, Slate `#CBD5E1`, Muted `#7C8BA1`, Mint `#10B981`, Cyan `#06B6D4`, Indigo `#6366F1`) and the original stacked-chevron mark (`assets/icon.svg`, `assets/mark.svg`). Colors are enabled on TTYs unless `NO_COLOR`, `--no-color`, or `color=never` says otherwise. Streaming, tables, and JSON work without color and in CI logs.
+
+## Development
+
+```bash
+npm ci
+npm run typecheck   # tsc --noEmit
+npm run build       # emits dist/ and marks dist/cli.js executable
+npm test            # builds, then runs node --test tests/*.test.mjs
+npm run check       # typecheck + tests
+```
+
+The test suite covers argument parsing, config/session storage and permissions, model resolution, API error handling, permission prompts, stream rendering, reconnect/resync behavior with a mock WebSocket server, and end-to-end CLI flows against an in-process fake Ensemble server implementing the real `/api` and `/ws` protocol. CI runs the same checks on Node 20 and 24 via [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
