@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   appendFileSync,
@@ -444,6 +444,48 @@ function optionalBoolean(
   return value;
 }
 
+
+function killChildTree(child: ChildProcess, platform: DevicePlatform): void {
+  const pid = child.pid;
+  if (platform !== 'windows' && pid) {
+    try {
+      process.kill(-pid, 'SIGTERM');
+    } catch {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+    }
+    const timer = setTimeout(() => {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+    }, 400);
+    timer.unref?.();
+    return;
+  }
+  try {
+    child.kill('SIGTERM');
+  } catch {
+    // ignore
+  }
+  const timer = setTimeout(() => {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // ignore
+    }
+  }, 400);
+  timer.unref?.();
+}
+
 function abortCode(signal: AbortSignal): DeviceErrorCode {
   return signal.reason === 'timeout' ? 'timeout' : 'cancelled';
 }
@@ -480,10 +522,12 @@ function runProcess(
       });
       return;
     }
+    const isWindows = process.platform === 'win32';
     const child = spawn(command, args, {
       cwd: options.cwd,
       env: options.env,
       stdio: ['pipe', 'pipe', 'pipe'],
+      detached: !isWindows,
     });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
@@ -499,18 +543,7 @@ function runProcess(
       resolvePromise(result);
     };
     const kill = () => {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
-      setTimeout(() => {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
-      }, 500).unref?.();
+      killChildTree(child, isWindows ? 'windows' : 'linux');
     };
     const onAbort = () => {
       kill();
@@ -604,10 +637,12 @@ async function shellExec(ctx: DeviceToolContext): Promise<DeviceToolResult> {
       : { file: existsSync('/bin/sh') ? '/bin/sh' : process.env.SHELL || 'sh', args: ['-lc', command] };
 
   return await new Promise<DeviceToolResult>((resolvePromise) => {
+    const isWindows = ctx.platform === 'windows';
     const child = spawn(shell.file, shell.args, {
       cwd,
       env: { ...process.env, ...extraEnv },
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: !isWindows,
     });
     const decoderOut = new StringDecoder('utf8');
     const decoderErr = new StringDecoder('utf8');
@@ -651,27 +686,18 @@ async function shellExec(ctx: DeviceToolContext): Promise<DeviceToolResult> {
       });
     };
     const kill = () => {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
-      setTimeout(() => {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
-      }, 400).unref?.();
+      killChildTree(child, ctx.platform);
     };
     const onAbort = () => {
       cancelled = true;
       kill();
+      finish(null);
     };
     ctx.signal.addEventListener('abort', onAbort, { once: true });
     timer = setTimeout(() => {
       timedOut = true;
       kill();
+      finish(null);
     }, timeoutMs);
     timer.unref?.();
     child.stdout.on('data', (chunk: Buffer) => {
