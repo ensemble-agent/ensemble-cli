@@ -212,6 +212,7 @@ export class TuiApp {
   private sidebarFilter = '';
   private projectFilterId: string | null = null;
   private sidebarHidden = false;
+  private pendingG = false;
 
   private chatScroll = 0;
   private chatAutoScroll = true;
@@ -808,6 +809,8 @@ export class TuiApp {
     this.selectedProjectId = this.projectFilterId;
     this.syncChatSelection();
     this.focus = 'composer';
+    this.sidebarIndex = 0;
+    this.sidebarScroll = 0;
     if (render) this.requestRender();
   }
 
@@ -865,6 +868,8 @@ export class TuiApp {
         thinkingLevel: this.selectedThinking,
       });
       this.syncChatSelection();
+      const sidebarPos = this.filteredConversations().findIndex((c) => c.id === conv.id);
+      if (sidebarPos >= 0) this.sidebarIndex = sidebarPos + 1;
       this.chatScroll = 0;
       this.chatAutoScroll = true;
       if (render) this.requestRender();
@@ -1072,32 +1077,45 @@ export class TuiApp {
   private buildSidebar(width: number, height: number): string[] {
     const lines: string[] = [];
     const list = this.filteredConversations();
-    if (this.sidebarIndex >= list.length) this.sidebarIndex = Math.max(0, list.length - 1);
+    const maxIndex = list.length; // 0 = New chat button, 1..N = conversations
     if (this.sidebarIndex < 0) this.sidebarIndex = 0;
-    const header = `Chats ${this.theme.muted(`(${list.length})`)}${
-      this.sidebarFilter ? ` ${this.theme.cyan(`/${this.sidebarFilter}`)}` : ''
-    }`;
-    lines.push(clipAnsi(this.theme.cyan(this.theme.bold(header)), width));
-    const visibleRows = Math.max(1, height - 1);
-    if (this.sidebarIndex < this.sidebarScroll) this.sidebarScroll = this.sidebarIndex;
-    if (this.sidebarIndex >= this.sidebarScroll + visibleRows) {
-      this.sidebarScroll = this.sidebarIndex - visibleRows + 1;
+    if (this.sidebarIndex > maxIndex) this.sidebarIndex = maxIndex;
+    const projectName = this.projectFilterId
+      ? this.projects.find((p) => p.id === this.projectFilterId)?.name ?? this.projectFilterId
+      : null;
+    const filterText = `${this.sidebarFilter ? ` /${this.sidebarFilter}` : ''}${projectName ? ` · ${projectName}` : ''}`;
+    const header = `${this.theme.cyan(this.theme.bold('Chats'))} ${this.theme.muted(`(${list.length})`)}${this.theme.muted(filterText)}`;
+    lines.push(clipAnsi(header, width));
+
+    // Always-visible New chat button.
+    const newSelected = this.focus === 'sidebar' && this.sidebarIndex === 0;
+    const newLabel = `${newSelected ? this.theme.cyan('›') : ' '} ${newSelected ? this.theme.mint(this.theme.bold('+ New chat')) : this.theme.bold('+ New chat')} ${this.theme.muted('[n]')}`;
+    lines.push(newSelected ? this.inverse(padAnsi(newLabel, width)) : clipAnsi(newLabel, width));
+
+    const convRows = Math.max(0, height - 2);
+    if (convRows === 0) return lines;
+    const convIndex = this.sidebarIndex > 0 ? this.sidebarIndex - 1 : -1;
+    if (convIndex >= 0) {
+      if (convIndex < this.sidebarScroll) this.sidebarScroll = convIndex;
+      if (convIndex >= this.sidebarScroll + convRows) {
+        this.sidebarScroll = convIndex - convRows + 1;
+      }
     }
-    if (this.sidebarScroll > Math.max(0, list.length - visibleRows)) {
-      this.sidebarScroll = Math.max(0, list.length - visibleRows);
+    if (this.sidebarScroll > Math.max(0, list.length - convRows)) {
+      this.sidebarScroll = Math.max(0, list.length - convRows);
     }
-    for (let row = 0; row < visibleRows; row += 1) {
+    if (list.length === 0) {
+      lines.push(clipAnsi(this.theme.muted('  No conversations yet'), width));
+      return lines;
+    }
+    for (let row = 0; row < convRows; row += 1) {
       const idx = this.sidebarScroll + row;
       if (idx >= list.length) {
-        if (list.length === 0 && row === 0) {
-          lines.push(clipAnsi(this.theme.muted('  No conversations'), width));
-        } else {
-          lines.push(' '.repeat(width));
-        }
+        lines.push(' '.repeat(width));
         continue;
       }
       const conv = list[idx];
-      const selected = this.focus === 'sidebar' && idx === this.sidebarIndex;
+      const selected = this.focus === 'sidebar' && this.sidebarIndex === idx + 1;
       const marker = conv.isRunning ? this.theme.cyan('◐') : conv.pinned ? this.theme.warning('★') : ' ';
       const activeDot = conv.id === this.activeConversationId ? this.theme.mint('●') : ' ';
       const time = formatRelativeTime(conv.updatedAt).replace('just now', 'now');
@@ -1114,29 +1132,35 @@ export class TuiApp {
 
   private buildMessageLines(width: number): string[] {
     const lines: string[] = [];
-    const contentWidth = Math.max(12, width - 4);
-    const pushWrapped = (text: string, indent: string, style?: (line: string) => string) => {
-      const wrapped = wrapStyledLines(text, Math.max(8, contentWidth - indent.length), style);
-      for (const line of wrapped) lines.push(`${indent}${line}`);
+    const cardWidth = Math.max(20, width - 1);
+    const innerWidth = Math.max(12, cardWidth - 4);
+    const pushWrapped = (
+      body: string[],
+      text: string,
+      indent: string,
+      style?: (line: string) => string
+    ) => {
+      const wrapped = wrapStyledLines(text, Math.max(8, innerWidth - indent.length), style);
+      for (const line of wrapped) body.push(`${indent}${line}`);
     };
-    const pushMarkdown = (text: string, indent: string) => {
+    const pushMarkdown = (body: string[], text: string, indent: string) => {
       let inCode = false;
       const rawLines = text.replace(/\r\n/g, '\n').split('\n');
       for (const raw of rawLines) {
         if (raw.trim().startsWith('```')) {
           inCode = !inCode;
-          lines.push(`${indent}${this.theme.muted(raw.trim().startsWith('```') ? raw.trim() : '```')}`);
+          body.push(`${indent}${this.theme.muted(raw.trim())}`);
           continue;
         }
         if (inCode) {
-          const wrapped = wrapStyledLines(raw, Math.max(8, contentWidth - indent.length - 2));
+          const wrapped = wrapStyledLines(raw, Math.max(8, innerWidth - indent.length - 2));
           for (const w of wrapped) {
-            lines.push(`${indent}${this.theme.cyan('│ ')}${this.theme.slate(w)}`);
+            body.push(`${indent}${this.theme.cyan('│ ')}${this.theme.slate(w)}`);
           }
           continue;
         }
         if (raw.trim() === '') {
-          lines.push('');
+          body.push('');
           continue;
         }
         const styled = (line: string): string => {
@@ -1145,17 +1169,57 @@ export class TuiApp {
           if (heading) out = this.theme.mint(this.theme.bold(heading[1]));
           return out.replace(/`([^`]+)`/g, (_m, code: string) => this.theme.cyan(code));
         };
-        pushWrapped(raw, indent, styled);
+        pushWrapped(body, raw, indent, styled);
       }
+    };
+    const pushCard = (
+      role: 'user' | 'assistant',
+      roleLabel: string,
+      titleExtra: string,
+      meta: string,
+      body: string[]
+    ) => {
+      const borderColor = role === 'user' ? this.theme.mint.bind(this.theme) : this.theme.cyan.bind(this.theme);
+      const roleStyled =
+        role === 'user'
+          ? this.theme.mint(this.theme.bold(roleLabel))
+          : this.theme.cyan(this.theme.bold(roleLabel));
+      const title = titleExtra ? `${roleStyled} ${this.theme.muted(titleExtra)}` : roleStyled;
+      const titlePlainWidth = roleLabel.length + (titleExtra ? 1 + titleExtra.length : 0);
+      const used =
+        2 /* ╭─ */ +
+        1 /* space */ +
+        titlePlainWidth +
+        1 /* space */ +
+        (meta ? meta.length + 3 /* space meta space ─ */ : 0) +
+        1 /* ╮ */;
+      const fill = Math.max(0, cardWidth - used);
+      const right = meta ? ` ${this.theme.muted(meta)} ` : '';
+      const top = `${borderColor('╭─')} ${title} ${borderColor('─'.repeat(fill))}${
+        meta ? `${right}${borderColor('─')}` : ''
+      }${borderColor('╮')}`;
+      lines.push(` ${clipAnsi(top, cardWidth)}`);
+      const bodyLines = body.length > 0 ? body : [''];
+      for (const line of bodyLines) {
+        lines.push(
+          ` ${borderColor('│')} ${padAnsi(clipAnsi(line, innerWidth), innerWidth)} ${borderColor('│')}`
+        );
+      }
+      lines.push(` ${borderColor(`╰${'─'.repeat(Math.max(1, cardWidth - 2))}╯`)}`);
+      lines.push('');
     };
 
     if (this.messages.length === 0) {
       if (!this.activeConversationId) {
         lines.push('');
         lines.push(`  ${this.theme.mint(this.theme.bold('Start a new conversation'))}`);
-        lines.push(`  ${this.theme.muted(`Model: ${this.selectedModelName || '-'} · Policy: ${this.selectedPolicy} · Thinking: ${this.selectedThinking ?? 'model default'}`)}`);
+        lines.push(
+          `  ${this.theme.muted(`Model: ${this.selectedModelName || '-'} · Policy: ${this.selectedPolicy} · Thinking: ${this.selectedThinking ?? 'model default'}`)}`
+        );
         lines.push('');
-        lines.push(`  ${this.theme.slate('Type a message below. Slash commands like /plan or /permission are sent to the model.')}`);
+        lines.push(
+          `  ${this.theme.slate('Type a message below. Slash commands like /plan or /permission are sent to the model.')}`
+        );
         lines.push(`  ${this.theme.muted('F2 model · F3 chat · F4 devices · F5 files · F6 artifacts · F7 context · F8 settings · F1 help')}`);
         lines.push(`  ${this.theme.muted('Ctrl+K opens all actions (attach files, MCP, projects, admin, …). Share this device from F4.')}`);
         return lines;
@@ -1164,34 +1228,26 @@ export class TuiApp {
       return lines;
     }
 
-    let first = true;
     for (const message of this.messages) {
-      if (!first) lines.push('');
-      first = false;
-      const time = this.theme.muted(formatDateTime(message.createdAt).slice(11));
+      const time = formatDateTime(message.createdAt).slice(11);
       if (message.role === 'user') {
-        lines.push(`  ${this.theme.mint(this.theme.bold('You'))} ${time}`);
+        const body: string[] = [];
         if (message.attachments && message.attachments.length > 0) {
-          lines.push(`  ${this.theme.muted(`Attached: ${message.attachments.map((a) => a.name).join(', ')}`)}`);
+          body.push(
+            `${this.theme.muted(`Attachments: ${message.attachments.map((a) => a.name).join(', ')}`)}`
+          );
         }
-        pushMarkdown(message.content, '  ');
+        pushMarkdown(body, message.content, '');
+        pushCard('user', 'You', '', time, body);
         continue;
       }
-      const streaming = message.isStreaming
-        ? ` ${this.theme.cyan('◐ streaming')}`
-        : message.stopReason === 'cancelled'
-          ? ` ${this.theme.warning('(cancelled)')}`
-          : '';
-      lines.push(
-        `  ${this.theme.mint(this.theme.bold('Ensemble'))}${
-          message.modelDisplayName ? ` ${this.theme.muted(`· ${message.modelDisplayName}`)}` : ''
-        } ${time}${streaming}`
-      );
+      const body: string[] = [];
       if (message.thought?.trim()) {
-        lines.push(`  ${this.theme.enabled ? this.theme.muted('◆ Thinking') : '[thinking]'}`);
-        pushWrapped(message.thought.replace(/\s+$/, ''), '  ', (line) => this.theme.dim(line));
+        body.push(this.theme.muted(this.theme.enabled ? '◆ Thinking' : '[thinking]'));
+        pushWrapped(body, message.thought.replace(/\s+$/, ''), '  ', (line) => this.theme.dim(line));
+        body.push('');
       }
-      if (message.toolCalls) {
+      if (message.toolCalls && message.toolCalls.length > 0) {
         for (const tool of message.toolCalls) {
           const glyph =
             tool.status === 'completed'
@@ -1203,13 +1259,14 @@ export class TuiApp {
                   : this.theme.muted('○');
           const title = tool.title || tool.name || tool.toolCallId;
           const name = tool.name && tool.name !== title ? ` ${this.theme.muted(`(${tool.name})`)}` : '';
-          lines.push(
-            `  ${glyph} ${truncateText(title, Math.max(12, contentWidth - 16))}${name} ${this.theme.muted(`— ${tool.status.replace(/_/g, ' ')}`)}`
+          body.push(
+            `${glyph} ${truncateText(title, Math.max(12, innerWidth - 18))}${name} ${this.theme.muted(`— ${tool.status.replace(/_/g, ' ')}`)}`
           );
         }
+        body.push('');
       }
       if (message.plan && message.plan.length > 0) {
-        lines.push(`  ${this.theme.indigo(this.theme.bold('Plan'))}`);
+        body.push(this.theme.indigo(this.theme.bold('Plan')));
         for (const entry of message.plan) {
           const glyph =
             entry.status === 'completed'
@@ -1229,8 +1286,9 @@ export class TuiApp {
                 : entry.status === 'in_progress'
                   ? this.theme.cyan(entry.content)
                   : this.theme.muted(entry.content);
-          lines.push(`  ${glyph} ${truncateText(color, Math.max(10, contentWidth - 4))}`);
+          body.push(`${glyph} ${truncateText(color, Math.max(10, innerWidth - 4))}`);
         }
+        body.push('');
       }
       if (message.permissions && message.permissions.length > 0) {
         for (const permission of message.permissions) {
@@ -1239,27 +1297,42 @@ export class TuiApp {
             permission.status === 'pending'
               ? this.theme.warning('pending')
               : permission.status === 'resolved'
-                ? this.theme.success(`resolved${permission.selectedOptionId ? ` (${permission.selectedOptionId})` : ''}`)
+                ? this.theme.success(
+                    `resolved${permission.selectedOptionId ? ` (${permission.selectedOptionId})` : ''}`
+                  )
                 : this.theme.muted('cancelled');
-          lines.push(`  ${this.theme.muted('◆')} ${truncateText(title, Math.max(10, contentWidth - 24))} ${this.theme.muted('→')} ${status}`);
+          body.push(
+            `${this.theme.muted('◆')} ${truncateText(title, Math.max(10, innerWidth - 24))} ${this.theme.muted('→')} ${status}`
+          );
         }
+        body.push('');
       }
       if (message.content?.trim()) {
-        pushMarkdown(message.content.replace(/\s+$/, ''), '  ');
+        pushMarkdown(body, message.content.replace(/\s+$/, ''), '');
       } else if (message.isStreaming) {
-        lines.push(`  ${this.theme.cyan('▌')}`);
+        body.push(this.theme.cyan('▌'));
       }
       if (message.error) {
-        lines.push(`  ${this.theme.danger('Error:')} ${message.error}`);
+        body.push('');
+        body.push(`${this.theme.danger('Error:')} ${message.error}`);
       }
+      while (body.length > 0 && body[body.length - 1] === '') body.pop();
+      const extra =
+        message.isStreaming
+          ? 'streaming'
+          : message.stopReason === 'cancelled'
+            ? 'cancelled'
+            : '';
+      const meta = [time, extra].filter(Boolean).join(' · ');
+      pushCard('assistant', 'Ensemble', message.modelDisplayName ? `· ${message.modelDisplayName}` : '', meta, body);
     }
     if (this.activeTurn && !this.messages.some((m) => m.role === 'assistant' && m.isStreaming)) {
-      lines.push('');
-      lines.push(`  ${this.theme.cyan('◐ waiting for response…')}`);
+      pushCard('assistant', 'Ensemble', '', 'working', [this.theme.cyan('◐ waiting for response…')]);
     }
     if (this.progress && this.progress.step !== 'ready') {
       lines.push(`  ${this.theme.muted(`◐ ${this.progress.label} ${this.progress.progress}%`)}`);
     }
+    while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
     return lines;
   }
 
@@ -1338,7 +1411,7 @@ export class TuiApp {
       cursorLine = 0;
     }
     if (this.composerValue === '') {
-      const placeholder = this.theme.muted('Type a message… (Enter send · Alt+Enter newline · / commands)');
+      const placeholder = this.theme.muted('Type a message… (Enter send · Alt+Enter newline · Esc normal mode)');
       lines[0] = `${focused ? this.theme.cyan('▌') : ' '} ${placeholder}`;
       cursorLine = 0;
     }
@@ -1398,18 +1471,32 @@ export class TuiApp {
     return lines;
   }
 
-  private buildFooter(width: number): string {
-    let text: string;
-    if (this.toast) {
-      text = ` ${this.styleToast(this.toast.text)}`;
-    } else if (this.focus === 'sidebar') {
-      text = ` ${this.theme.muted('↑↓ select · Enter open · n new · / filter · p pin · r rename · d delete · e end · Tab focus · F1 help')}`;
-    } else if (this.focus === 'chat') {
-      text = ` ${this.theme.muted('↑↓/PgUp/PgDn scroll · Home/End · Esc cancel · i compose · Tab focus · F1 help')}`;
-    } else {
-      text = ` ${this.theme.muted('Enter send · Alt+Enter newline · Tab focus · / commands · F1 help · F2 model · F3 chat · F4 devices · F5 files · F6 artifacts · F7 context · F8 settings · F9 admin · Ctrl+K palette · Ctrl+Q quit')}`;
-    }
-    return clipAnsi(text, width);
+  private buildFooter(width: number): string[] {
+    const overlay = this.overlays.length > 0;
+    const mode =
+      overlay
+        ? 'OVERLAY'
+        : this.focus === 'sidebar'
+          ? 'NORMAL · SIDEBAR'
+          : this.focus === 'chat'
+            ? 'NORMAL · CHAT'
+            : 'INSERT · COMPOSER';
+    const badge =
+      this.focus === 'sidebar' || this.focus === 'chat' || overlay
+        ? this.theme.cyan(this.theme.bold(` ${mode} `))
+        : this.theme.mint(this.theme.bold(` ${mode} `));
+    const context = overlay
+      ? 'Esc close · Enter choose · arrows/j/k navigate'
+      : this.focus === 'sidebar'
+        ? 'j/k move · gg/G top/bottom · Enter open · n new chat · / filter · P project · p pin · r rename · d delete · e end · c cancel · i compose'
+        : this.focus === 'chat'
+          ? 'j/k scroll · gg/G top/bottom · PgUp/PgDn · h sidebar · l/i compose · Esc cancel/compose · : commands · ? help'
+          : 'Enter send · Alt+Enter newline · Esc normal · Tab pane · / slash commands';
+    const line1 = ` ${badge} ${this.toast ? this.styleToast(this.toast.text) : this.theme.muted(context)}`;
+    const shortcuts =
+      '? help · F2 model · F3 chat · F4 devices · F5 files · F6 artifacts · F7 ctx · F8 settings · F9 admin · : commands · ^Q quit';
+    const line2 = ` ${this.theme.muted(shortcuts)}`;
+    return [clipAnsi(line1, width), clipAnsi(line2, width)];
   }
 
   private padLines(lines: string[], height: number, width: number): string[] {
@@ -1423,10 +1510,10 @@ export class TuiApp {
   private render(): void {
     const cols = Math.max(40, this.screen.cols);
     const rows = Math.max(12, this.screen.rows);
-    const maxComposerInput = Math.max(1, Math.min(5, rows - 16));
+    const maxComposerInput = Math.max(1, Math.min(5, rows - 17));
     const composer = this.buildComposer(cols, maxComposerInput);
     const header = this.buildHeader(cols);
-    const footer = [this.buildFooter(cols)];
+    const footer = this.buildFooter(cols);
     const sidebarWidth =
       this.sidebarHidden || cols < 72 ? 0 : Math.min(36, Math.max(22, Math.floor(cols * 0.26)));
     const chatWidth = cols - (sidebarWidth > 0 ? sidebarWidth + 1 : 0);
@@ -1476,13 +1563,17 @@ export class TuiApp {
       case 'picker': {
         width = Math.min(cols - 4, 92);
         content = this.buildPickerContent(overlay, width - 4);
-        footer = overlay.footer ?? '↑↓ select · Enter choose · Esc close';
+        footer =
+          overlay.footer ??
+          (overlay.searchable
+            ? 'type to search · ↑↓ select · Enter choose · Esc close'
+            : 'j/k or ↑↓ select · Enter choose · Esc close');
         break;
       }
       case 'text': {
         width = Math.min(cols - 4, 104);
         content = this.buildTextContent(overlay, width - 4);
-        footer = overlay.footer ?? '↑↓/PgUp/PgDn scroll · Esc close';
+        footer = overlay.footer ?? 'j/k scroll · gg/G top/bottom · PgUp/PgDn · Esc close';
         break;
       }
       case 'confirm': {
@@ -1494,13 +1585,13 @@ export class TuiApp {
       case 'permission': {
         width = Math.min(cols - 4, 86);
         content = this.buildPermissionContent(overlay, width - 4);
-        footer = '↑↓ select · Enter confirm · y allow once · a allow always · n decline · Esc cancel';
+        footer = 'j/k select · Enter confirm · y allow once · a allow always · n decline · Esc cancel';
         break;
       }
       case 'deviceApproval': {
         width = Math.min(cols - 4, 86);
         content = this.buildDeviceApprovalContent(overlay, width - 4);
-        footer = '↑↓ select · Enter confirm · y allow once · a allow for chat · n deny · Esc deny';
+        footer = 'j/k select · Enter confirm · y allow once · a allow for chat · n deny · Esc deny';
         break;
       }
       case 'files': {
@@ -1508,7 +1599,7 @@ export class TuiApp {
         content = this.buildFilesContent(overlay, width - 4);
         footer =
           overlay.footer ??
-          '↑↓ select · Enter open · ⌫ parent · n file · m folder · u upload · d delete · r refresh · Esc close';
+          'j/k select · Enter open · ⌫ parent · n file · m folder · u upload · d delete · r refresh · Esc close';
         break;
       }
       case 'devices': {
@@ -2033,6 +2124,7 @@ export class TuiApp {
 
   private handleMainKey(str: string, key: KeyInfo): void {
     const name = key.name ?? '';
+    if (str && str !== 'g') this.pendingG = false;
     if (name === 'f1') {
       this.openHelp();
       return;
@@ -2091,6 +2183,14 @@ export class TuiApp {
       return;
     }
 
+    if (this.focus !== 'composer' && !key.ctrl && !key.meta && str === '?') {
+      this.openHelp();
+      return;
+    }
+    if (this.focus !== 'composer' && !key.ctrl && !key.meta && str === ':') {
+      this.openCommandPalette();
+      return;
+    }
     if (this.focus === 'sidebar') {
       this.handleSidebarKey(str, key);
       return;
@@ -2102,15 +2202,49 @@ export class TuiApp {
     this.handleComposerKey(str, key);
   }
 
+  private consumeGG(str: string): boolean {
+    if (str === 'g') {
+      if (this.pendingG) {
+        this.pendingG = false;
+        return true;
+      }
+      this.pendingG = true;
+      return false;
+    }
+    this.pendingG = false;
+    return false;
+  }
+
+  private openSidebarFilterForm(): void {
+    this.openForm(
+      'Filter conversations',
+      [{ key: 'filter', label: 'Title or id contains', type: 'text', value: this.sidebarFilter }],
+      (values) => {
+        this.sidebarFilter = String(values.filter ?? '').trim();
+        this.sidebarIndex = 0;
+        this.sidebarScroll = 0;
+      },
+      { submitLabel: 'Apply filter' }
+    );
+  }
+
   private handleSidebarKey(str: string, key: KeyInfo): void {
     const name = key.name ?? '';
     const list = this.filteredConversations();
-    if (name === 'up') {
-      this.sidebarIndex = Math.max(0, Math.min(this.sidebarIndex, list.length - 1) - 1);
+    const maxIndex = list.length;
+    const conv = this.sidebarIndex > 0 ? list[this.sidebarIndex - 1] : null;
+    const gg = this.consumeGG(str);
+    if (gg) {
+      this.sidebarIndex = 0;
       return;
     }
-    if (name === 'down') {
-      this.sidebarIndex = Math.min(Math.max(0, list.length - 1), this.sidebarIndex + 1);
+    if (str === 'g') return;
+    if (name === 'up' || str === 'k') {
+      this.sidebarIndex = Math.max(0, this.sidebarIndex - 1);
+      return;
+    }
+    if (name === 'down' || str === 'j') {
+      this.sidebarIndex = Math.min(maxIndex, this.sidebarIndex + 1);
       return;
     }
     if (name === 'pageup') {
@@ -2118,38 +2252,41 @@ export class TuiApp {
       return;
     }
     if (name === 'pagedown') {
-      this.sidebarIndex = Math.min(Math.max(0, list.length - 1), this.sidebarIndex + 8);
+      this.sidebarIndex = Math.min(maxIndex, this.sidebarIndex + 8);
       return;
     }
     if (name === 'home') {
       this.sidebarIndex = 0;
       return;
     }
-    if (name === 'end') {
-      this.sidebarIndex = Math.max(0, list.length - 1);
-      return;
-    }
-    if (name === 'tab' && key.shift) {
-      this.focus = 'composer';
+    if (name === 'end' || str === 'G') {
+      this.sidebarIndex = maxIndex;
       return;
     }
     if (name === 'tab') {
-      this.focus = 'composer';
+      this.focus = key.shift ? 'chat' : 'composer';
       return;
     }
     if (name === 'escape') {
       if (this.sidebarFilter) this.sidebarFilter = '';
-      else this.focus = 'composer';
+      else this.focus = 'chat';
       return;
     }
-    if (name === 'return' || name === 'enter') {
-      const conv = list[this.sidebarIndex];
+    if (name === 'return' || name === 'enter' || str === 'l') {
+      if (this.sidebarIndex === 0) {
+        this.newConversationDraft();
+        return;
+      }
       if (conv) {
         this.runAction(async () => {
           await this.openConversation(conv.id);
-          this.focus = 'composer';
+          this.focus = str === 'l' ? 'chat' : 'composer';
         });
       }
+      return;
+    }
+    if (str === 'i' || str === 'a') {
+      this.focus = 'composer';
       return;
     }
     if (str === 'n') {
@@ -2157,23 +2294,21 @@ export class TuiApp {
       return;
     }
     if (str === '/') {
-      this.openForm(
-        'Filter conversations',
-        [{ key: 'filter', label: 'Title or id contains', type: 'text', value: this.sidebarFilter }],
-        (values) => {
-          this.sidebarFilter = String(values.filter ?? '').trim();
-          this.sidebarIndex = 0;
-          this.sidebarScroll = 0;
-        },
-        { submitLabel: 'Apply filter' }
-      );
+      this.openSidebarFilterForm();
       return;
     }
     if (str === 'P') {
       this.openProjectFilterPicker();
       return;
     }
-    const conv = list[this.sidebarIndex];
+    if (str === ':' && !key.ctrl && !key.meta) {
+      this.openCommandPalette();
+      return;
+    }
+    if (str === '?') {
+      this.openHelp();
+      return;
+    }
     if (!conv) return;
     if (str === 'p') {
       this.runAction(async () => {
@@ -2209,7 +2344,10 @@ export class TuiApp {
         await this.api.deleteConversation(conv.id);
         this.conversations = this.conversations.filter((c) => c.id !== conv.id);
         if (conv.id === this.activeConversationId) this.newConversationDraft();
-        this.sidebarIndex = Math.max(0, Math.min(this.sidebarIndex, this.filteredConversations().length - 1));
+        this.sidebarIndex = Math.max(
+          0,
+          Math.min(this.sidebarIndex, this.filteredConversations().length)
+        );
       });
       return;
     }
@@ -2230,6 +2368,14 @@ export class TuiApp {
 
   private handleChatKey(str: string, key: KeyInfo): void {
     const name = key.name ?? '';
+    const page = Math.max(3, this.screen.rows - 14);
+    const gg = this.consumeGG(str);
+    if (gg) {
+      this.chatAutoScroll = false;
+      this.chatScroll = 999999;
+      return;
+    }
+    if (str === 'g') return;
     if (name === 'tab') {
       this.focus = key.shift ? 'composer' : 'composer';
       return;
@@ -2239,17 +2385,33 @@ export class TuiApp {
       else this.focus = 'composer';
       return;
     }
-    if (str === 'i' || name === 'return' || name === 'enter') {
+    if (str === 'i' || str === 'l' || name === 'return' || name === 'enter') {
       this.focus = 'composer';
       return;
     }
-    const page = Math.max(3, this.screen.rows - 12);
-    if (name === 'up') {
+    if (str === 'h') {
+      if (!this.sidebarHidden && this.screen.cols >= 72) this.focus = 'sidebar';
+      else this.focus = 'composer';
+      return;
+    }
+    if (str === ':' && !key.ctrl && !key.meta) {
+      this.openCommandPalette();
+      return;
+    }
+    if (str === '?') {
+      this.openHelp();
+      return;
+    }
+    if (str === '/') {
+      this.openSidebarFilterForm();
+      return;
+    }
+    if (name === 'up' || str === 'k') {
       this.chatAutoScroll = false;
       this.chatScroll += 1;
       return;
     }
-    if (name === 'down') {
+    if (name === 'down' || str === 'j') {
       this.chatAutoScroll = false;
       this.chatScroll = Math.max(0, this.chatScroll - 1);
       if (this.chatScroll === 0) this.chatAutoScroll = true;
@@ -2271,7 +2433,7 @@ export class TuiApp {
       this.chatScroll = 999999;
       return;
     }
-    if (name === 'end') {
+    if (name === 'end' || str === 'G') {
       this.chatAutoScroll = true;
       this.chatScroll = 0;
       return;
@@ -2290,10 +2452,7 @@ export class TuiApp {
     }
     if (name === 'escape') {
       if (this.activeTurn) this.cancelActiveTurn();
-      else if (this.composerValue) {
-        this.composerValue = '';
-        this.composerCursor = 0;
-      } else this.focus = 'chat';
+      else this.focus = 'chat';
       return;
     }
     if ((key.meta && this.isEnter(key)) || (key.ctrl && name === 'j')) {
@@ -2617,6 +2776,26 @@ export class TuiApp {
   private handlePickerKey(overlay: PickerOverlay, str: string, key: KeyInfo): void {
     const name = key.name ?? '';
     const items = this.filteredPickerItems(overlay);
+    if (!overlay.searchable) {
+      const gg = this.consumeGG(str);
+      if (gg) {
+        overlay.index = 0;
+        return;
+      }
+      if (str === 'g') return;
+      if (str === 'G') {
+        overlay.index = Math.max(0, items.length - 1);
+        return;
+      }
+      if (str === 'j') {
+        overlay.index = Math.min(Math.max(0, items.length - 1), overlay.index + 1);
+        return;
+      }
+      if (str === 'k') {
+        overlay.index = Math.max(0, overlay.index - 1);
+        return;
+      }
+    }
     if (overlay.searchable) {
       if (str && !key.ctrl && !key.meta && name !== 'escape' && !this.isEnter(key)) {
         overlay.query += str.replace(/[\r\n]/g, '');
@@ -2665,14 +2844,24 @@ export class TuiApp {
     }
   }
 
-  private handleTextKey(overlay: TextOverlay, _str: string, key: KeyInfo): void {
+  private handleTextKey(overlay: TextOverlay, str: string, key: KeyInfo): void {
     const name = key.name ?? '';
-    if (name === 'up') overlay.scroll = Math.max(0, overlay.scroll - 1);
-    else if (name === 'down') overlay.scroll += 1;
+    const gg = this.consumeGG(str);
+    if (gg) {
+      overlay.scroll = 0;
+      return;
+    }
+    if (str === 'g') return;
+    if (str === 'G') {
+      overlay.scroll = 999999;
+      return;
+    }
+    if (name === 'up' || str === 'k') overlay.scroll = Math.max(0, overlay.scroll - 1);
+    else if (name === 'down' || str === 'j') overlay.scroll += 1;
     else if (name === 'pageup') overlay.scroll = Math.max(0, overlay.scroll - 15);
     else if (name === 'pagedown') overlay.scroll += 15;
     else if (name === 'home') overlay.scroll = 0;
-    else if (name === 'end') overlay.scroll = 999999;
+    else if (name === 'end' || str === 'G') overlay.scroll = 999999;
   }
 
   private handlePermissionKey(overlay: PermissionOverlay, str: string, key: KeyInfo): void {
@@ -2682,11 +2871,11 @@ export class TuiApp {
       if (this.isEnter(key)) overlay.resolve({ cancelled: true });
       return;
     }
-    if (name === 'up') {
+    if (name === 'up' || str === 'k') {
       overlay.selected = (overlay.selected - 1 + options.length) % options.length;
       return;
     }
-    if (name === 'down') {
+    if (name === 'down' || str === 'j') {
       overlay.selected = (overlay.selected + 1) % options.length;
       return;
     }
@@ -2724,11 +2913,11 @@ export class TuiApp {
     key: KeyInfo
   ): void {
     const name = key.name ?? '';
-    if (name === 'up') {
+    if (name === 'up' || str === 'k') {
       overlay.selected = (overlay.selected + 2) % 3;
       return;
     }
-    if (name === 'down') {
+    if (name === 'down' || str === 'j') {
       overlay.selected = (overlay.selected + 1) % 3;
       return;
     }
@@ -2747,11 +2936,21 @@ export class TuiApp {
 
   private handleFilesKey(overlay: FilesOverlay, str: string, key: KeyInfo): void {
     const name = key.name ?? '';
-    if (name === 'up') {
+    const gg = this.consumeGG(str);
+    if (gg) {
+      overlay.index = 0;
+      return;
+    }
+    if (str === 'g') return;
+    if (str === 'G') {
+      overlay.index = Math.max(0, overlay.entries.length - 1);
+      return;
+    }
+    if (name === 'up' || str === 'k') {
       overlay.index = Math.max(0, overlay.index - 1);
       return;
     }
-    if (name === 'down') {
+    if (name === 'down' || str === 'j') {
       overlay.index = Math.min(Math.max(0, overlay.entries.length - 1), overlay.index + 1);
       return;
     }
@@ -2994,46 +3193,63 @@ export class TuiApp {
     const content = [
       'Ensemble CLI — full-screen TUI',
       '',
-      'Navigation & global keys',
-      '  Tab / Shift+Tab     Cycle focus: composer → sidebar → chat',
-      '  Ctrl+K              Command palette (all actions)',
-      '  F1                  This help',
-      '  F2                  Model / agent picker for this chat',
-      '  F3                  Chat settings (policy, thinking, mode, MCP, project, title, share, edit/retry)',
-      '  F4                  Devices & Remote Control (local device registration and attachment)',
-      '  F5                  Workspace files for the current chat',
+      'Modes & focus',
+      '  INSERT · COMPOSER   Type messages; Enter sends/queues; Alt+Enter or Ctrl+J inserts newline; Esc returns to normal mode.',
+      '  NORMAL · SIDEBAR    j/k move, gg/G top/bottom, Enter open, l open & read, i compose.',
+      '  NORMAL · CHAT       j/k scroll, gg/G top/bottom, h sidebar, l/i compose, Esc cancel turn or compose.',
+      '  Tab / Shift+Tab     Cycle focus: composer → sidebar → chat.',
+      '',
+      'Sidebar (normal)',
+      '  The "+ New chat [n]" button is always visible at the top of the sidebar; select it and press Enter or press n.',
+      '  j/k or ↑↓           Move selection (includes New chat)',
+      '  gg / G              Top / bottom',
+      '  Enter               Open selected / start new chat',
+      '  l                   Open selected and focus chat',
+      '  n                   New chat',
+      '  /                   Filter conversations',
+      '  P                   Filter by project',
+      '  p / r / d / e / c   Pin, rename, delete, end, cancel turn',
+      '',
+      'Chat (normal)',
+      '  j/k or ↑↓           Scroll down / up',
+      '  gg / G              Top / bottom',
+      '  PgUp / PgDn         Page scroll',
+      '  h                   Focus sidebar',
+      '  l / i               Focus composer',
+      '  : or Ctrl+K         Command palette (all actions/screens)',
+      '  ? or F1             This help',
+      '',
+      'Overlay lists & pickers',
+      '  j/k or ↑↓           Move selection (type to search in searchable pickers)',
+      '  gg / G              First / last item',
+      '  Enter               Choose / toggle',
+      '  Esc                 Close/cancel',
+      '',
+      'Global keys',
+      '  F2                  Model / agent picker',
+      '  F3                  Chat settings (policy, thinking, ACP mode, MCP, project, title, share, compact, edit/retry)',
+      '  F4                  Devices & Remote Control',
+      '  F5                  Workspace files',
       '  F6                  Artifacts',
-      '  F7                  Context usage, modes, commands, queue',
-      '  F8                  Settings (server/account, defaults, personal data, remote control, admin)',
+      '  F7                  Context usage & runtime details',
+      '  F8                  Settings (server/account, defaults, color, remote control, personal resources, admin)',
       '  F9                  Admin panel (administrators)',
       '  Ctrl+R              Refresh data',
       '  Ctrl+B              Toggle sidebar',
-      '  Ctrl+Q / Ctrl+C     Quit (Ctrl+C cancels an active reply first)',
+      '  Ctrl+Q              Quit',
       '',
-      'Composer',
-      '  Enter               Send prompt (queues if a reply is streaming)',
-      '  Alt+Enter / Ctrl+J  Insert newline',
-      '  /command            Send ACP slash commands or custom prompts',
-      '  Esc                 Cancel streaming reply or clear input',
-      '',
-      'Sidebar (Tab to focus)',
-      '  ↑↓ / PgUp / PgDn    Select conversation',
-      '  Enter               Open conversation',
-      '  n                   New chat',
-      '  /                   Filter conversations',
-      '  p / r / d / e / c   Pin, rename, delete, end, cancel',
-      '  P                   Filter by project',
+      'Messages are shown in bordered cards: each card starts with a role header (You / Ensemble · model)',
+      'and ends with a bottom border, so message boundaries are always visible.',
       '',
       'Remote Device Control',
-      '  Off by default. Open F4 or F8 → Remote control settings to enable this device.',
-      '  Configure capabilities (shell, files, screen, input, apps, info), approval mode,',
-      '  working directory and command allowlist. Attach per conversation with “Share this device”.',
-      '  Tool calls stream to the Activity log and risky actions ask for approval in the TUI.',
+      '  Off by default. Enable in F4 or F8 → Remote control settings.',
+      '  Configure capabilities (shell, files, screen, input, apps, info), approval mode, working directory',
+      '  and command allowlist. Attach per conversation with "Share this device" (F4 → a or F3).',
+      '  Tool calls stream to the Activity log; risky calls show an approval modal.',
       '',
-      'Everything configurable from the CLI is also available in F8 Settings, including server URL,',
-      'sign in/register/logout, defaults, color mode, remote control, personal resources and admin settings.',
+      'All CLI and server configuration is available in F8 Settings / F9 Admin panel.',
     ].join('\n');
-    this.openText('Help', content, '↑↓/PgUp/PgDn scroll · Esc close');
+    this.openText('Help & Vim keys', content, 'j/k scroll · gg/G top/bottom · Esc close');
   }
 
   private openCommandPalette(): void {
