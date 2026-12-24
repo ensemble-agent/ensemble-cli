@@ -32,7 +32,6 @@ import {
   modelKindLabel,
   modelProviderLabel,
   policyDescription,
-  renderMiniMark,
   renderWordmark,
   resolveModelRef,
   truncateText,
@@ -43,6 +42,7 @@ import { StreamRenderer } from './renderer.js';
 import { ChatSession, type PermissionHandler } from './chat.js';
 import { handlePermissionRequest } from './permissions.js';
 import { renderConversationHistory } from './history.js';
+import { renderMarkLines } from './brand.js';
 import { CliError, EXIT, UsageError } from './errors.js';
 
 interface ReplState {
@@ -421,30 +421,29 @@ export async function runChat(
   state.chat = chat;
 
   const printBanner = () => {
-    const mark = renderMiniMark(ctx.theme).split('\n');
-    const pad = (line: string) => line.padEnd(12);
-    ctx.stdout.write('\n');
-    ctx.stdout.write(`${pad(mark[0] ?? '')} ${renderWordmark(ctx.theme)}\n`);
-    ctx.stdout.write(`${pad(mark[1] ?? '')} ${ctx.theme.muted('Many agents. One workspace.')}\n`);
-    ctx.stdout.write(`${pad(mark[2] ?? '')}\n`);
+    const mark = renderMarkLines(ctx.theme, 8);
+    const markWidth = 8;
     const chatInfo = state.conversationId
       ? `${state.conversationId} · "${state.title || 'Untitled'}"`
       : 'new chat (created on first prompt)';
-    ctx.stdout.write(
-      formatKeyValues(
-        [
-          ['server', ctx.serverUrl],
-          ['user', `${state.user.username} (${state.user.role})`],
-          ['chat', chatInfo],
-          ['model', `${state.modelName} (${state.selectedModelId})`],
-          [
-            'settings',
-            `policy ${state.policy} · thinking ${state.thinking ?? ctx.theme.muted('model default')}`,
-          ],
-        ],
-        ctx.theme
-      ) + '\n'
-    );
+    const right = [
+      `${renderWordmark(ctx.theme)} ${ctx.theme.muted('· CLI')}`,
+      ctx.theme.muted('Many agents. One workspace.'),
+      '',
+      `${ctx.theme.muted('server')} ${ctx.serverUrl}`,
+      `${ctx.theme.muted('user')}   ${state.user.username} (${state.user.role})`,
+      `${ctx.theme.muted('chat')}   ${chatInfo}`,
+      `${ctx.theme.muted('model')}  ${state.modelName} (${state.selectedModelId})`,
+      `${ctx.theme.muted('policy')} ${state.policy} · thinking ${state.thinking ?? 'model default'}`,
+    ];
+    ctx.stdout.write('\n');
+    const rows = Math.max(mark.length, right.length);
+    for (let i = 0; i < rows; i += 1) {
+      const left = (mark[i] ?? '').padEnd(markWidth);
+      // ANSI codes do not count toward visible width; padMark already contains
+      // fixed-width block glyphs so plain padEnd is safe here.
+      ctx.stdout.write(`  ${left}  ${right[i] ?? ''}\n`);
+    }
     ctx.stdout.write(
       `  ${ctx.theme.muted('Type /help for commands. Ctrl+C cancels a reply; /quit exits.')}\n\n`
     );

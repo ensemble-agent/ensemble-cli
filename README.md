@@ -9,13 +9,15 @@
   Terminal client for Ensemble — self-hosted, multi-user AI workspace for official ACP harnesses and direct APIs.
 </p>
 
-Command-line client for [Ensemble](https://github.com/ensemble-agent/ensemble), usable both as an interactive streaming chat and through scriptable subcommands. Inspired by [T3 Code](https://github.com/pingdotgg/t3code) and [LibreChat](https://github.com/LibreChat-AI/LibreChat); independent and unaffiliated with either project.
+Command-line client for [Ensemble](https://github.com/ensemble-agent/ensemble), with a full-screen terminal workspace plus scriptable subcommands. Inspired by [T3 Code](https://github.com/pingdotgg/t3code) and [LibreChat](https://github.com/LibreChat-AI/LibreChat); independent and unaffiliated with either project.
 
+- **Full-screen TUI** (`ensemble` / `ensemble tui`): conversations sidebar, streaming chat, model/agent picker, ACP permissions, files, artifacts, port forwards, projects, MCP, personal resources, settings, and an admin panel.
+- **Local device remote control:** register this computer as an Ensemble device, attach it per chat, and execute shell/files/screen/input/apps tools with approval prompts, capability switches, working-directory scope, and an activity log.
 - Streams thoughts, plans, tool calls, container progress, and final answers.
 - Handles ACP permission requests interactively with numbered allow/decline choices.
-- Talks to the real Ensemble protocol: cookie sessions, `/api/*` routes, and the authenticated `/ws` WebSocket.
+- Talks to the real Ensemble protocol: cookie sessions, `/api/*` routes, and the authenticated `/ws` WebSocket (including the device-control messages).
 - Supports models, providers, and custom agents returned by `/api/models`.
-- Stores session cookies separately from settings with `0600` permissions.
+- Stores session cookies and device settings separately from config with `0600` permissions.
 - Reconnects automatically mid-turn and resynchronizes streamed responses.
 - Ships a clean non-interactive `prompt` mode with JSON output, stdin input, and sensible exit codes.
 
@@ -37,7 +39,7 @@ irm https://raw.githubusercontent.com/ensemble-agent/ensemble-cli/main/scripts/i
 
 The installers download the matching binary for your OS/architecture from the latest [GitHub release](https://github.com/ensemble-agent/ensemble-cli/releases), verify `SHA256SUMS`, and install `ensemble` to `~/.local/bin` (Windows: `%LOCALAPPDATA%\ensemble\bin`). Linux and macOS are supported on x64 and arm64; Windows is supported on x64 and arm64.
 
-- Pin a release: `ENSEMBLE_VERSION=v0.1.0`
+- Pin a release: `ENSEMBLE_VERSION=v0.2.0`
 - Choose an install directory: `ENSEMBLE_INSTALL_DIR=/usr/local/bin` (writable locations; use `sudo` only if needed)
 - Use a mirror: `ENSEMBLE_BASE_URL=https://mirror.example/ensemble-cli/releases`
 
@@ -45,7 +47,7 @@ Example with overrides:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ensemble-agent/ensemble-cli/main/scripts/install.sh \
-  | ENSEMBLE_VERSION=v0.1.0 ENSEMBLE_INSTALL_DIR="$HOME/.local/bin" sh
+  | ENSEMBLE_VERSION=v0.2.0 ENSEMBLE_INSTALL_DIR="$HOME/.local/bin" sh
 ```
 
 If the install directory is not on `PATH`, the installer prints the `export PATH=...` line to add.
@@ -82,13 +84,76 @@ ensemble login alice
 ensemble whoami
 ensemble models
 
-# Start an interactive streaming chat
+# Launch the full-screen TUI (also starts with bare `ensemble`)
+ensemble tui
+
+# Or use the line-based streaming REPL
 ensemble chat
 ```
 
-If you pass `--server` to `login`/`register` and no default server is configured yet, the CLI saves that server as your default.
+If you pass `--server` to `login`/`register` and no default server is configured yet, the CLI saves that server as your default. You can also do all of this inside the TUI: bare `ensemble` shows a welcome screen with sign in, account creation, and server URL configuration.
 
-## Interactive chat
+## Full-screen TUI
+
+Running `ensemble` on a TTY opens the full-screen TUI (`ensemble tui` is the explicit command). It uses an alternate screen and is fully keyboard driven.
+
+```text
+ ⣠⡴⠶⢦⣄   Ensemble CLI  ● connected  ● device ready
+⠛⣁⡴⠶⢦⣈⠛  Many agents. One workspace.  ·  http://localhost:3001  ·  alice (admin)
+⠛⣉⣤⠶⣤⣉⠛  My chat · conv_abc123 · Ensemble Sandbox Pro · ask · thinking high
+⠟⠉   ⠉⠻  ctx 656/128,000 (1%)
+```
+
+The header mark is a high-resolution Braille render of the real three-layer stacked-chevron mark from `assets/icon.svg`, colored with the mint → cyan → indigo brand gradient.
+
+### Keybindings
+
+| Key | Action |
+| --- | --- |
+| `Tab` / `Shift+Tab` | Cycle focus: composer → sidebar → chat |
+| `Ctrl+K` | Command palette (search every action and screen) |
+| `F1` | Help and shortcuts |
+| `F2` | Model / agent picker for this chat |
+| `F3` | Chat settings (policy, thinking, ACP mode, MCP, project, title, share, pin, compact, queue, edit/retry, end, delete) |
+| `F4` | Devices & Remote Control |
+| `F5` | Workspace files (browse, view/edit, create, folder, upload, delete) |
+| `F6` | Artifacts (view, publish workspace file, delete) |
+| `F7` | Context usage, runtime modes, ACP commands, queue, forwards, device state |
+| `F8` | Settings hub (connection/account, defaults, personal resources, remote control, admin) |
+| `F9` | Admin panel (administrators) |
+| `Ctrl+R` | Refresh data |
+| `Ctrl+B` | Toggle sidebar |
+| `Ctrl+Q` | Quit |
+
+**Composer:** `Enter` sends (or queues while a reply is streaming), `Alt+Enter` / `Ctrl+J` inserts a newline, `Esc` cancels a streaming reply or clears input. ACP `/commands` and custom prompt `/slug` commands are supported; unknown slash commands go to the model.
+
+**Sidebar (Tab to focus):** `↑↓`/`PgUp`/`PgDn` select, `Enter` open, `n` new chat, `/` filter, `P` filter by project, `p` pin, `r` rename, `d` delete, `e` end session, `c` cancel turn.
+
+### TUI feature coverage
+
+- **Chat:** streaming thoughts/plans/tool calls, container progress, interactive ACP permission modal with allow-once / allow-always / decline (safe default decline), queued prompt management, stop/cancel, editing/regenerating the last prompt, context compaction, share links.
+- **Workspace:** conversation and project file browser with in-place text editing, creating files/folders, uploading local files, deleting, plus port scanning/forward management.
+- **Personal resources:** models & visibility, agents, custom prompts, custom skills, MCP servers/marketplace/credentials/OAuth, projects, shared links.
+- **Settings:** every CLI setting is editable in the TUI — server URL, sign in/register/sign out, default model/policy/thinking, color mode, config paths, and remote-control settings.
+- **Admin panel (admin accounts):** all site settings (every field from `/api/admin/settings`), remote device policy, providers, accounts, models, users (role/email/password/chats), ACP registry, admin MCP servers, global agents/prompts/skills, online devices, containers, port forwards, and log viewer.
+
+### Local device remote control
+
+The TUI can act as a local Ensemble device for the server's remote-control protocol (`docs/device-control.md` in the Ensemble repository). It is **off by default**.
+
+1. Open `F4` (Devices) or `F8` → Remote control settings.
+2. Enable **Allow this device to be controlled**, configure capabilities (shell, files, screen, input, apps, info), approval mode, working directory, and command allowlist.
+3. Attach the device to the active chat with `a` in `F4` (or `F3` → Share this device, or `Ctrl+K` → Remote control settings). The header shows `◉ remote control active` while attached.
+4. When a model calls a device tool, the TUI shows a **Remote device approval** modal:
+   - `Allow once` (`y`)
+   - `Allow for this chat` (`a`) — remembers the tool + command token for this conversation
+   - `Deny` (`n`, default selection) — 120s timeout denies automatically
+
+Approval modes: `confirm_risky` (default), `approve_all`, and `full_trust`. Dangerous shell patterns always require approval in `confirm_risky`; files writes/downloads outside the working directory and deletes/app launches also require approval. Device settings are stored in `device.json` (mode `0600`); the last 500 calls are recorded in the local activity log (`F4` → `l`) with tool, args, decision, status, and duration. `x` / Stop all cancels in-flight calls and detaches every chat.
+
+The device advertises the tools supported by the current host: `device_info`, `shell_exec`, `fs_list`, `fs_read`, `fs_write`, `fs_delete`, `fs_download`, `app_launch`, and screen/input controls when a supported capture/input backend is available (`screen_capture`, `input_click`, `input_type`, `input_key`, `input_scroll`, `input_drag`). The server verifies registration, attachment, and tenant ownership; approvals and capability/scope checks are enforced locally on the device.
+
+## Line-based REPL (`ensemble chat`)
 
 ```bash
 ensemble chat                    # new conversation on first prompt
@@ -183,7 +248,8 @@ Run `ensemble <command> --help` for full options and examples.
 | `models [list\|use\|show\|commands]` | List/filter models, providers, and agents, set the default, inspect ACP slash commands |
 | `conversations [list\|show\|new\|update\|rename\|delete\|end\|cancel]` | Manage chats, including pinned titles, ending containers, and cancelling turns |
 | `prompt` | Send one prompt and stream the reply |
-| `chat` | Interactive REPL |
+| `tui` | Full-screen workspace TUI (also launched by bare `ensemble` on a TTY) |
+| `chat` | Line-based streaming REPL (`/help` for commands) |
 | `version`, `help` | Version and help |
 
 Common aliases: `ensemble models --agents`, `ensemble models --provider Ensemble`, `ensemble models use sandbox-pro`, `ensemble chats ls`, `ensemble conversations rm <id> --yes`, `ensemble ask "..."`.
@@ -228,7 +294,7 @@ The CLI never prints stored tokens. `logout` revokes the server session when rea
 
 ## Terminal output
 
-The CLI uses the Ensemble palette (Ink `#090D16`, Night `#111827`, Slate `#CBD5E1`, Muted `#7C8BA1`, Mint `#10B981`, Cyan `#06B6D4`, Indigo `#6366F1`) and the original stacked-chevron mark (`assets/icon.svg`, `assets/mark.svg`). Colors are enabled on TTYs unless `NO_COLOR`, `--no-color`, or `color=never` says otherwise. Streaming, tables, and JSON work without color and in CI logs.
+The CLI uses the Ensemble palette (Ink `#090D16`, Night `#111827`, Slate `#CBD5E1`, Muted `#7C8BA1`, Mint `#10B981`, Cyan `#06B6D4`, Indigo `#6366F1`) and renders the original three-layer stacked-chevron mark (`assets/icon.svg`, `assets/mark.svg`) as high-resolution Braille cells with the brand gradient. Colors are enabled on TTYs unless `NO_COLOR`, `--no-color`, or `color=never` says otherwise. Streaming, tables, and JSON work without color and in CI logs.
 
 ## Development
 

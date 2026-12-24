@@ -82,7 +82,7 @@ jobs:
           irm https://raw.githubusercontent.com/ensemble-agent/ensemble-cli/main/scripts/install.ps1 | iex
           ```
 
-          The installers download the matching binary from the latest GitHub release, verify `SHA256SUMS`, and install `ensemble` to `~/.local/bin` (or `%LOCALAPPDATA%\ensemble\bin` on Windows). Pin a version with `ENSEMBLE_VERSION=v0.1.0` or choose a directory with `ENSEMBLE_INSTALL_DIR`.
+          The installers download the matching binary from the latest GitHub release, verify `SHA256SUMS`, and install `ensemble` to `~/.local/bin` (or `%LOCALAPPDATA%\ensemble\bin` on Windows). Pin a version with `ENSEMBLE_VERSION=<tag>` or choose a directory with `ENSEMBLE_INSTALL_DIR`.
           NOTES
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist-bin/* --clobber

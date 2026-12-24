@@ -46,6 +46,7 @@ import {
 } from './commands/conversations.js';
 import { runPrompt } from './commands/prompt.js';
 import { runChat } from './repl.js';
+import { runTui } from './tui/app.js';
 
 function helpTheme(flags: ParsedCli['flags']) {
   const mode = flags['no-color'] ? 'never' : flags.color ? 'always' : 'auto';
@@ -159,6 +160,9 @@ async function dispatch(
       return runPrompt(ctx, args, flags);
     case 'chat':
       return runChat(ctx, args, flags);
+    case 'tui':
+      ensureNoArgs(args, 'tui');
+      return runTui(ctx, flags);
     case 'help': {
       if (flags.help) {
         printRootHelp(flags);
@@ -213,7 +217,7 @@ export async function main(argv: string[]): Promise<number> {
     if (process.stdin.isTTY) {
       try {
         const ctx = createContext(flags);
-        return await runChat(ctx, [], flags);
+        return await runTui(ctx, flags);
       } catch (err) {
         return handleError(err, flags);
       }

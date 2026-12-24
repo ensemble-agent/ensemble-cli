@@ -1,7 +1,7 @@
 {
   "name": "ensemble-cli",
-  "version": "0.1.0",
-  "description": "Command-line client for Ensemble — self-hosted, multi-user AI workspace for official ACP harnesses and direct APIs. Inspired by T3 Code and LibreChat.",
+  "version": "0.2.0",
+  "description": "Command-line client for Ensemble — full-screen TUI, remote device control, and scripting for self-hosted AI workspaces with official ACP harnesses and direct APIs. Inspired by T3 Code and LibreChat.",
   "type": "module",
   "bin": {
     "ensemble": "dist/cli.js"
