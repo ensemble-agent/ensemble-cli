@@ -39,7 +39,7 @@ irm https://raw.githubusercontent.com/ensemble-agent/ensemble-cli/main/scripts/i
 
 The installers download the matching binary for your OS/architecture from the latest [GitHub release](https://github.com/ensemble-agent/ensemble-cli/releases), verify `SHA256SUMS`, and install `ensemble` to `~/.local/bin` (Windows: `%LOCALAPPDATA%\ensemble\bin`). Linux and macOS are supported on x64 and arm64; Windows is supported on x64 and arm64.
 
-- Pin a release: `ENSEMBLE_VERSION=v0.2.0`
+- Pin a release: `ENSEMBLE_VERSION=v0.2.1`
 - Choose an install directory: `ENSEMBLE_INSTALL_DIR=/usr/local/bin` (writable locations; use `sudo` only if needed)
 - Use a mirror: `ENSEMBLE_BASE_URL=https://mirror.example/ensemble-cli/releases`
 
@@ -47,7 +47,7 @@ Example with overrides:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ensemble-agent/ensemble-cli/main/scripts/install.sh \
-  | ENSEMBLE_VERSION=v0.2.0 ENSEMBLE_INSTALL_DIR="$HOME/.local/bin" sh
+  | ENSEMBLE_VERSION=v0.2.1 ENSEMBLE_INSTALL_DIR="$HOME/.local/bin" sh
 ```
 
 If the install directory is not on `PATH`, the installer prints the `export PATH=...` line to add.
@@ -106,28 +106,78 @@ Running `ensemble` on a TTY opens the full-screen TUI (`ensemble tui` is the exp
 
 The header mark is a high-resolution Braille render of the real three-layer stacked-chevron mark from `assets/icon.svg`, colored with the mint → cyan → indigo brand gradient.
 
-### Keybindings
+### Vim-style keybindings & modes
+
+The footer always shows your current mode/focus badge (`INSERT · COMPOSER`, `NORMAL · SIDEBAR`, `NORMAL · CHAT`) plus the most useful keys for that pane. Press `?` or `F1` anytime for the full help sheet, or `:` / `Ctrl+K` for the searchable command palette.
+
+**Global**
 
 | Key | Action |
 | --- | --- |
 | `Tab` / `Shift+Tab` | Cycle focus: composer → sidebar → chat |
-| `Ctrl+K` | Command palette (search every action and screen) |
-| `F1` | Help and shortcuts |
-| `F2` | Model / agent picker for this chat |
+| `:`, `Ctrl+K` | Command palette (search every action and screen) |
+| `?`, `F1` | Help and full key reference |
+| `F2` | Model / agent picker |
 | `F3` | Chat settings (policy, thinking, ACP mode, MCP, project, title, share, pin, compact, queue, edit/retry, end, delete) |
 | `F4` | Devices & Remote Control |
-| `F5` | Workspace files (browse, view/edit, create, folder, upload, delete) |
-| `F6` | Artifacts (view, publish workspace file, delete) |
-| `F7` | Context usage, runtime modes, ACP commands, queue, forwards, device state |
-| `F8` | Settings hub (connection/account, defaults, personal resources, remote control, admin) |
+| `F5` | Workspace files |
+| `F6` | Artifacts |
+| `F7` | Context usage & runtime details |
+| `F8` | Settings hub |
 | `F9` | Admin panel (administrators) |
-| `Ctrl+R` | Refresh data |
-| `Ctrl+B` | Toggle sidebar |
-| `Ctrl+Q` | Quit |
+| `Ctrl+R` / `Ctrl+B` / `Ctrl+Q` | Refresh / toggle sidebar / quit |
 
-**Composer:** `Enter` sends (or queues while a reply is streaming), `Alt+Enter` / `Ctrl+J` inserts a newline, `Esc` cancels a streaming reply or clears input. ACP `/commands` and custom prompt `/slug` commands are supported; unknown slash commands go to the model.
+**Sidebar (`NORMAL · SIDEBAR`)**
 
-**Sidebar (Tab to focus):** `↑↓`/`PgUp`/`PgDn` select, `Enter` open, `n` new chat, `/` filter, `P` filter by project, `p` pin, `r` rename, `d` delete, `e` end session, `c` cancel turn.
+The **`+ New chat [n]`** button is always visible and selectable at the top of the sidebar.
+
+| Key | Action |
+| --- | --- |
+| `j` / `k` (or `↑`/`↓`) | Move selection (includes `+ New chat`) |
+| `gg` / `G` | First / last item |
+| `Enter` | Open selected / start a new chat and focus composer |
+| `l` | Open selected and focus chat |
+| `i` / `a` | Focus composer |
+| `n` | Start a new chat |
+| `/` | Filter conversations |
+| `P` | Filter by project |
+| `p` / `r` / `d` / `e` / `c` | Pin, rename, delete, end session, cancel turn |
+| `Esc` | Clear filter / focus chat |
+
+**Chat (`NORMAL · CHAT`)**
+
+Messages render in **bordered cards** with a role header (`You` or `Ensemble · model`) and a closing border, so message boundaries are always obvious.
+
+| Key | Action |
+| --- | --- |
+| `j` / `k` (or `↑`/`↓`) | Scroll down / up |
+| `gg` / `G` | Top / bottom |
+| `PgUp` / `PgDn` | Page scroll |
+| `h` | Focus sidebar |
+| `l` / `i` | Focus composer (`INSERT`) |
+| `Esc` | Cancel active turn, or return to composer when idle |
+| `:` / `?` | Command palette / help |
+
+**Composer (`INSERT · COMPOSER`)**
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Send (queues while a reply is streaming) |
+| `Alt+Enter` / `Ctrl+J` | Insert newline |
+| `Esc` | Return to `NORMAL · CHAT` without clearing your draft |
+| `Tab` / `Shift+Tab` | Change pane |
+| `/` | ACP slash commands and custom prompt `/slug` commands |
+
+**Overlays, pickers & files**
+
+| Key | Action |
+| --- | --- |
+| `j` / `k` or `↑`/`↓` | Move selection (type to search in searchable pickers) |
+| `gg` / `G` | First / last item |
+| `Enter` | Choose / confirm |
+| `Esc` | Close / cancel |
+| Files overlay | `Enter` open/edit · `Backspace` parent · `n` file · `m` folder · `u` upload · `d` delete · `r` refresh |
+| Permission / device approval | `j`/`k` choose · `Enter` confirm · `y` allow once · `a` allow always/for chat · `n` deny · `Esc` cancel/deny |
 
 ### TUI feature coverage
 
