@@ -1,0 +1,91 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to publish (for example v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build binaries and publish GitHub release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck, build, and test
+        run: npm run check
+
+      - name: Build standalone binaries
+        run: ./scripts/build-binaries.sh
+
+      - name: Smoke test Linux binary and checksums
+        run: |
+          mkdir -p /tmp/ensemble-smoke
+          tar -xzf dist-bin/ensemble-linux-x64.tar.gz -C /tmp/ensemble-smoke
+          /tmp/ensemble-smoke/ensemble-linux-x64 --version
+          /tmp/ensemble-smoke/ensemble-linux-x64 --help > /dev/null
+          (cd dist-bin && sha256sum -c SHA256SUMS)
+          sh -n scripts/install.sh
+          bash -n scripts/build-binaries.sh
+          if command -v pwsh >/dev/null 2>&1; then
+            pwsh -NoProfile -Command '$errors = $null; [System.Management.Automation.Language.Parser]::ParseFile("scripts/install.ps1", [ref]$null, [ref]$errors) | Out-Null; if ($errors.Count -gt 0) { $errors | Out-String | Write-Error; exit 1 }'
+          fi
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          cat > release-notes.md <<'NOTES'
+          Standalone Ensemble CLI binaries for Linux, macOS, and Windows (x64 and arm64), plus `SHA256SUMS`.
+
+          ## Install
+
+          macOS / Linux:
+
+          ```sh
+          curl -fsSL https://raw.githubusercontent.com/ensemble-agent/ensemble-cli/main/scripts/install.sh | sh
+          ```
+
+          Windows (PowerShell):
+
+          ```powershell
+          irm https://raw.githubusercontent.com/ensemble-agent/ensemble-cli/main/scripts/install.ps1 | iex
+          ```
+
+          The installers download the matching binary from the latest GitHub release, verify `SHA256SUMS`, and install `ensemble` to `~/.local/bin` (or `%LOCALAPPDATA%\ensemble\bin` on Windows). Pin a version with `ENSEMBLE_VERSION=v0.1.0` or choose a directory with `ENSEMBLE_INSTALL_DIR`.
+          NOTES
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-bin/* --clobber
+          else
+            gh release create "$TAG" dist-bin/* --title "Ensemble CLI $TAG" --notes-file release-notes.md
+          fi

@@ -38,3 +38,64 @@ jobs:
         run: |
           node dist/cli.js --version
           node dist/cli.js --help > /dev/null
+
+  binaries:
+    name: Standalone Binaries & Installers
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production JS and standalone binaries
+        run: |
+          npm run build
+          ./scripts/build-binaries.sh
+
+      - name: Smoke test binaries and checksums
+        run: |
+          mkdir -p /tmp/ensemble-smoke
+          tar -xzf dist-bin/ensemble-linux-x64.tar.gz -C /tmp/ensemble-smoke
+          /tmp/ensemble-smoke/ensemble-linux-x64 --version
+          /tmp/ensemble-smoke/ensemble-linux-x64 --help > /dev/null
+          (cd dist-bin && sha256sum -c SHA256SUMS)
+          sh -n scripts/install.sh
+          bash -n scripts/build-binaries.sh
+
+      - name: Validate PowerShell installer syntax
+        run: |
+          if command -v pwsh >/dev/null 2>&1; then
+            pwsh -NoProfile -Command '$errors = $null; [System.Management.Automation.Language.Parser]::ParseFile("scripts/install.ps1", [ref]$null, [ref]$errors) | Out-Null; if ($errors.Count -gt 0) { $errors | Out-String | Write-Error; exit 1 }'
+          else
+            echo "pwsh not available; skipping PowerShell parser check"
+          fi
+
+      - name: Test one-line shell installer against local mirror
+        run: |
+          mkdir -p /tmp/ensemble-mirror/latest/download /tmp/ensemble-mirror/download/v0.1.0
+          cp dist-bin/ensemble-linux-x64.tar.gz dist-bin/SHA256SUMS /tmp/ensemble-mirror/latest/download/
+          cp dist-bin/ensemble-linux-x64.tar.gz dist-bin/SHA256SUMS /tmp/ensemble-mirror/download/v0.1.0/
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory /tmp/ensemble-mirror >/tmp/ensemble-mirror.log 2>&1 &
+          MIRROR_PID=$!
+          trap 'kill $MIRROR_PID' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8765/latest/download/SHA256SUMS >/dev/null 2>&1; then break; fi
+            sleep 0.25
+          done
+          ENSEMBLE_BASE_URL=http://127.0.0.1:8765 ENSEMBLE_INSTALL_DIR=/tmp/ensemble-installed ./scripts/install.sh
+          /tmp/ensemble-installed/ensemble --version
+          ENSEMBLE_VERSION=0.1.0 ENSEMBLE_BASE_URL=http://127.0.0.1:8765 ENSEMBLE_INSTALL_DIR=/tmp/ensemble-installed-versioned ./scripts/install.sh
+          /tmp/ensemble-installed-versioned/ensemble --version

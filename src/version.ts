@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 
+declare const __ENSEMBLE_CLI_VERSION__: string | undefined;
+
 export const PACKAGE_NAME = 'ensemble-cli';
 
 function readVersion(): string {
@@ -25,4 +27,15 @@ function readVersion(): string {
   return '0.1.0';
 }
 
-export const VERSION = readVersion();
+function resolveVersion(): string {
+  try {
+    if (typeof __ENSEMBLE_CLI_VERSION__ !== 'undefined' && __ENSEMBLE_CLI_VERSION__) {
+      return __ENSEMBLE_CLI_VERSION__;
+    }
+  } catch {
+    // not defined at runtime (normal Node execution)
+  }
+  return readVersion();
+}
+
+export const VERSION = resolveVersion();
