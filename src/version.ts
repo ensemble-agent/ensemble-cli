@@ -24,7 +24,7 @@ function readVersion(): string {
   } catch {
     // fall through to default
   }
-  return '0.2.1';
+  return '0.2.2';
 }
 
 function resolveVersion(): string {

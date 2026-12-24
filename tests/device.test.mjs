@@ -246,6 +246,93 @@ test('device settings and activity persist with private permissions and defaults
   }
 });
 
+test('LocalDeviceAgent guards attach until registered and reconciles server device_state', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ensemble-device-sync-'));
+  const sent = [];
+  let settings = baseSettings({ workingDir: dir, enabled: true, name: 'Sync Test' });
+  let attachmentEvents = [];
+  const agent = new LocalDeviceAgent({
+    serverUrl: 'http://server.test',
+    getCookieHeader: () => 'ensemble_session=test',
+    send: (msg) => {
+      sent.push(msg);
+      return true;
+    },
+    requestApproval: async () => 'deny',
+    platform: 'linux',
+    support: { screen: false, input: false, inputTools: [], backend: 'none' },
+    settingsLoader: () => settings,
+    settingsSaver: (next) => {
+      settings = next;
+      return next;
+    },
+    activityLoader: () => [],
+    activitySaver: () => {},
+    onRegistrationChanged: () => {},
+    onAttachmentsChanged: (ids) => {
+      attachmentEvents = ids;
+    },
+  });
+
+  // Not registered yet: attach must fail without sending device_attach.
+  assert.equal(agent.attach('conv_early'), false);
+  assert.equal(sent.some((m) => m.type === 'device_attach'), false);
+  assert.deepEqual(agent.getAttachedConversationIds(), []);
+
+  agent.handleSocketOpen();
+  assert.ok(sent.some((m) => m.type === 'device_register'));
+  agent.handleServerMessage({
+    type: 'device_registered',
+    deviceId: settings.deviceId,
+    attachedConversationIds: [],
+  });
+  assert.equal(agent.isRegistered(), true);
+  assert.equal(agent.attach('conv_1'), true);
+  assert.ok(sent.some((m) => m.type === 'device_attach' && m.conversationId === 'conv_1'));
+
+  // Server state is authoritative: conv_1 was not accepted, conv_2 is attached.
+  sent.length = 0;
+  agent.syncFromDeviceState([
+    {
+      deviceId: settings.deviceId,
+      name: settings.name,
+      platform: 'linux',
+      online: true,
+      attachedConversationIds: ['conv_2'],
+    },
+  ]);
+  assert.deepEqual(agent.getAttachedConversationIds(), ['conv_2']);
+  assert.deepEqual(attachmentEvents, ['conv_2']);
+  assert.equal(sent.some((m) => m.type === 'device_attach'), false);
+
+  // A stale local attachment is cleared when the server reports no attachments.
+  agent.syncFromDeviceState([
+    {
+      deviceId: settings.deviceId,
+      name: settings.name,
+      platform: 'linux',
+      online: true,
+      attachedConversationIds: [],
+    },
+  ]);
+  assert.deepEqual(agent.getAttachedConversationIds(), []);
+
+  // Disabled agents never attach.
+  agent.updateSettings({ enabled: false });
+  assert.equal(agent.attach('conv_3'), false);
+  agent.syncFromDeviceState([
+    {
+      deviceId: settings.deviceId,
+      name: settings.name,
+      platform: 'linux',
+      online: false,
+      attachedConversationIds: [],
+    },
+  ]);
+  assert.equal(agent.isRegistered(), false);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('LocalDeviceAgent registers, attaches, executes approved tool calls, and logs activity', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ensemble-device-agent-'));
   const sent = [];

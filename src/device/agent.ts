@@ -4,6 +4,7 @@ import type {
   DevicePlatform,
   DeviceRegisterRejectReason,
   DeviceServerMessage,
+  DeviceSummary,
   DeviceToolCallMessage,
   DeviceToolResult,
   DeviceToolRisk,
@@ -295,6 +296,7 @@ export class LocalDeviceAgent {
 
   attach(conversationId: string): boolean {
     if (!this.settings.enabled) return false;
+    if (!this.registered) return false;
     if (!conversationId.trim()) return false;
     this.attached.add(conversationId);
     this.options.send({
@@ -328,6 +330,31 @@ export class LocalDeviceAgent {
       return false;
     }
     return this.attach(conversationId);
+  }
+
+  /**
+   * Reconciles local attachment state with the server's device_state broadcast so the
+   * TUI never claims a chat is shared when the server did not accept the attach.
+   */
+  syncFromDeviceState(devices: DeviceSummary[]): void {
+    const self = devices.find((d) => d.deviceId === this.settings.deviceId);
+    if (!self) return;
+    this.registered = self.online;
+    const serverSet = new Set(self.attachedConversationIds ?? []);
+    let changed = serverSet.size !== this.attached.size;
+    for (const id of serverSet) {
+      if (!this.attached.has(id)) {
+        this.attached.add(id);
+        changed = true;
+      }
+    }
+    for (const id of Array.from(this.attached)) {
+      if (!serverSet.has(id)) {
+        this.attached.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) this.options.onAttachmentsChanged?.(Array.from(this.attached));
   }
 
   stopAll(): void {

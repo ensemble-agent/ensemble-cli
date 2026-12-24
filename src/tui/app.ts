@@ -35,7 +35,6 @@ import {
   policyDescription,
   renderWordmark,
   shouldUseColor,
-  stripAnsi,
   truncateText,
   type Theme,
 } from '../format.js';
@@ -77,8 +76,8 @@ import {
   type DeviceSettings,
 } from '../device/settings.js';
 import { getSupportedTools, platformFromNode } from '../device/tools.js';
-import { TerminalScreen, composeOverlay, drawBox, type KeyInfo } from './screen.js';
-import { clipAnsi, padAnsi, wrapStyledLines } from './ansi.js';
+import { TerminalScreen, composeOverlay, drawBox, type KeyInfo, type MouseEvent } from './screen.js';
+import { clipAnsi, displayWidth, padAnsi, wrapStyledLines } from './ansi.js';
 import { UsageError } from '../errors.js';
 import type {
   ConfirmOverlay,
@@ -154,6 +153,39 @@ function makeFormFields(specs: FormFieldSpec[]): FormFieldState[] {
   }));
 }
 
+interface HitRegion {
+  modal?: boolean;
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+  action: () => void;
+}
+
+interface ModalHit {
+  line: number;
+  lineEnd?: number;
+  x0?: number;
+  x1?: number;
+  action: () => void;
+}
+
+interface LayoutState {
+  cols: number;
+  rows: number;
+  headerHeight: number;
+  footerHeight: number;
+  sidebarWidth: number;
+  sidebarTop: number;
+  mainTop: number;
+  mainHeight: number;
+  chatX: number;
+  chatWidth: number;
+  composerTop: number;
+  composerHeight: number;
+  footerTop: number;
+}
+
 export class TuiApp {
   private readonly ctx: CliContext;
   private readonly stdout: NodeJS.WriteStream;
@@ -213,6 +245,24 @@ export class TuiApp {
   private projectFilterId: string | null = null;
   private sidebarHidden = false;
   private pendingG = false;
+  private hits: HitRegion[] = [];
+  private pendingModalHits: ModalHit[] = [];
+  private layout: LayoutState = {
+    cols: 120,
+    rows: 36,
+    headerHeight: 1,
+    footerHeight: 1,
+    sidebarWidth: 0,
+    sidebarTop: 1,
+    mainTop: 1,
+    mainHeight: 20,
+    chatX: 0,
+    chatWidth: 120,
+    composerTop: 30,
+    composerHeight: 5,
+    footerTop: 35,
+  };
+  private pendingAutoAttachId: string | null = null;
 
   private chatScroll = 0;
   private chatAutoScroll = true;
@@ -223,7 +273,6 @@ export class TuiApp {
   private connection: 'connecting' | 'connected' | 'reconnecting' | 'offline' = 'connecting';
   private activeTurn = false;
   private activeTurnStartedAt = 0;
-  private cancelling = false;
   private closed = false;
   private renderTimer: NodeJS.Timeout | null = null;
   private readonly exitPromise: Promise<number>;
@@ -396,6 +445,13 @@ export class TuiApp {
           if (reason && reason !== 'socket_closed') {
             this.setToast(`Remote device registration failed: ${String(reason)}`, 'error', 5000);
           }
+          if (registered && this.pendingAutoAttachId) {
+            const target = this.pendingAutoAttachId;
+            this.pendingAutoAttachId = null;
+            if (this.deviceAgent?.attach(target)) {
+              this.setToast(`Remote control enabled and shared with this chat.`, 'success', 3000);
+            }
+          }
           this.requestRender();
         },
         onAttachmentsChanged: () => {
@@ -507,6 +563,7 @@ export class TuiApp {
       const msg = raw as DeviceServerMessage;
       if (msg.type === 'device_state') {
         this.devices = msg.devices ?? [];
+        this.deviceAgent?.syncFromDeviceState(this.devices);
       } else {
         this.deviceAgent?.handleServerMessage(msg);
       }
@@ -627,8 +684,7 @@ export class TuiApp {
           if (msg.error) target.error = msg.error;
         }
         this.activeTurn = false;
-        this.cancelling = false;
-        this.progress = null;
+            this.progress = null;
         this.activeTurnStartedAt = 0;
         void this.refreshConversations();
         this.requestRender();
@@ -792,7 +848,6 @@ export class TuiApp {
     this.pendingAttachments = [];
     this.activeTurn = false;
     this.activeTurnStartedAt = 0;
-    this.cancelling = false;
     this.chat?.clearConversation();
     const visible = this.visibleModels();
     const model =
@@ -856,8 +911,7 @@ export class TuiApp {
       this.activeTurnStartedAt = streaming
         ? this.messages.find((m) => m.role === 'assistant' && m.isStreaming)?.createdAt ?? Date.now()
         : 0;
-      this.cancelling = false;
-      this.chat?.setSelection({
+        this.chat?.setSelection({
         modelEntryId: this.selectedModelId,
         permissionPolicy: this.selectedPolicy,
         thinkingLevel: this.selectedThinking,
@@ -993,70 +1047,105 @@ export class TuiApp {
     return color(text);
   }
 
-  private connectionBadge(): string {
-    if (this.connection === 'connected') return this.theme.success('● connected');
-    if (this.connection === 'reconnecting') return this.theme.warning('◐ reconnecting');
-    if (this.connection === 'connecting') return this.theme.cyan('◐ connecting');
-    return this.theme.danger('○ offline');
-  }
-
-  private deviceHeaderBadge(): string {
-    const agent = this.deviceAgent;
-    if (!agent) return this.theme.muted('device off');
-    const settings = agent.getSettings();
-    if (!settings.enabled) return this.theme.muted('device off');
-    const attached = this.activeConversationId
-      ? agent.isAttached(this.activeConversationId)
-      : false;
-    if (attached) return this.theme.cyan('◉ remote control active');
-    if (this.deviceRegistered) return this.theme.mint('● device ready');
-    if (this.deviceRejectReason) return this.theme.danger(`device rejected: ${this.deviceRejectReason}`);
-    return this.theme.warning('◐ device registering');
-  }
-
   private buildHeader(width: number): string[] {
-    const markWidth = width >= 80 ? 7 : 5;
-    const mark = renderMarkLines(this.theme, markWidth);
-    const rightWidth = Math.max(10, width - markWidth - 2);
-    const title = this.conversation?.title || (this.activeConversationId ? 'Untitled' : 'New chat');
-    const modelText = this.selectedModelName || this.selectedModelId || 'no model';
-    const userText = this.user ? `${this.user.username} (${this.user.role})` : 'signed out';
-    const usage = this.contextUsage
-      ? `ctx ${this.contextUsage.usedTokens.toLocaleString()}/${this.contextUsage.contextWindowTokens.toLocaleString()} (${this.contextUsage.usedPercent.toFixed(0)}%)`
-      : 'ctx -';
-    const turn =
-      this.activeTurn
-        ? ` ${this.theme.cyan(
-            `${this.cancelling ? 'cancelling' : '◐ streaming'} ${Math.round((Date.now() - this.activeTurnStartedAt) / 1000)}s`
-          )}`
-        : '';
-    const progress =
-      this.progress && this.progress.step !== 'ready'
-        ? ` ${this.theme.muted(`${this.progress.label} ${this.progress.progress}%`)}`
-        : '';
-    const queued = this.queue.length > 0 ? ` ${this.theme.warning(`queued ${this.queue.length}`)}` : '';
-    const project = this.projectFilterId
-      ? ` ${this.theme.muted(`project: ${this.projects.find((p) => p.id === this.projectFilterId)?.name ?? this.projectFilterId}`)}`
-      : '';
-    const right = [
-      `${renderWordmark(this.theme)} ${this.theme.muted('CLI')}  ${this.connectionBadge()}  ${this.deviceHeaderBadge()}`,
-      `${this.theme.muted('Many agents. One workspace.')}  ${this.theme.muted('·')}  ${this.theme.muted(this.serverUrl)}  ${this.theme.muted('·')}  ${this.theme.slate(userText)}${project}`,
-      `${this.theme.bold(title)}${
-        this.activeConversationId ? this.theme.muted(` · ${this.activeConversationId}`) : ''
-      }  ${this.theme.muted('·')}  ${this.theme.mint(modelText)}  ${this.theme.muted(
-        `· ${this.selectedPolicy} · thinking ${this.selectedThinking ?? 'model default'}`
-      )}`,
-      `${this.theme.muted(usage)}${queued}${turn}${progress}`,
-    ];
-    const lines: string[] = [];
-    const rows = Math.max(mark.length, right.length);
-    for (let i = 0; i < rows; i += 1) {
-      const left = padAnsi(mark[i] ?? '', markWidth);
-      const rightLine = clipAnsi(right[i] ?? '', rightWidth);
-      lines.push(`${left}  ${rightLine}`);
+    const title =
+      this.conversation?.title || (this.activeConversationId ? 'Untitled' : 'New chat');
+    const connLabel =
+      this.connection === 'connected'
+        ? 'connected'
+        : this.connection === 'reconnecting'
+          ? 'reconnecting'
+          : this.connection === 'connecting'
+            ? 'connecting'
+            : 'offline';
+    const connIcon =
+      this.connection === 'connected'
+        ? '●'
+        : this.connection === 'offline'
+          ? '○'
+          : '◐';
+    const connPlain = `${connIcon} ${connLabel}`;
+    const connStyled =
+      this.connection === 'connected'
+        ? this.theme.success(connPlain)
+        : this.connection === 'offline'
+          ? this.theme.danger(connPlain)
+          : this.theme.warning(connPlain);
+
+    const agent = this.deviceAgent;
+    const settings = agent?.getSettings();
+    let deviceLabel = 'device off';
+    let deviceIcon = '○';
+    const deviceAction: () => void = () => this.openDevicesOverlay();
+    if (settings?.enabled) {
+      if (this.activeConversationId && agent?.isAttached(this.activeConversationId)) {
+        deviceLabel = 'remote active';
+        deviceIcon = '◉';
+      } else if (this.deviceRegistered) {
+        deviceLabel = 'device ready';
+        deviceIcon = '●';
+      } else if (this.deviceRejectReason) {
+        deviceLabel = 'device denied';
+        deviceIcon = '✗';
+      } else {
+        deviceLabel = 'device registering';
+        deviceIcon = '◐';
+      }
     }
-    lines.push(this.theme.muted('─'.repeat(Math.max(1, width))));
-    return lines;
+    const devicePlain = `${deviceIcon} ${deviceLabel}`;
+    const deviceStyled =
+      deviceLabel === 'remote active'
+        ? this.theme.cyan(devicePlain)
+        : deviceLabel === 'device ready'
+          ? this.theme.mint(devicePlain)
+          : deviceLabel === 'device denied'
+            ? this.theme.danger(devicePlain)
+            : deviceLabel === 'device registering'
+              ? this.theme.warning(devicePlain)
+              : this.theme.muted(devicePlain);
+
+    const ctxPlain = this.contextUsage
+      ? `ctx ${this.contextUsage.usedPercent.toFixed(0)}%`
+      : 'ctx -';
+    const policyPlain = `${this.selectedPolicy} · ${this.selectedThinking ?? 'default'}`;
+    const modelPlain = this.selectedModelName || 'no model';
+    const allChips: Array<{
+      key: string;
+      plain: string;
+      styled: string;
+      action: () => void;
+      optional?: boolean;
+    }> = [
+      { key: 'conn', plain: connPlain, styled: connStyled, action: () => this.openAuthMenu(), optional: true },
+      { key: 'model', plain: modelPlain, styled: this.theme.slate(modelPlain), action: () => this.openModelPicker(false) },
+      { key: 'policy', plain: policyPlain, styled: this.theme.muted(policyPlain), action: () => this.openChatSettings(), optional: true },
+      { key: 'ctx', plain: ctxPlain, styled: this.theme.muted(ctxPlain), action: () => this.openContextOverlay(), optional: true },
+      { key: 'device', plain: devicePlain, styled: deviceStyled, action: deviceAction },
+      { key: 'actions', plain: '☰ Actions', styled: this.theme.cyan(this.theme.bold('☰ Actions')), action: () => this.openCommandPalette() },
+    ];
+    let chips = allChips;
+    if (width < 76) {
+      chips = allChips.filter((c) => ['model', 'actions'].includes(c.key));
+    } else if (width < 104) {
+      chips = allChips.filter((c) => ['conn', 'model', 'device', 'actions'].includes(c.key));
+    }
+    const sepPlain = ' · ';
+    const rightPlainWidth =
+      chips.reduce((sum, c) => sum + displayWidth(c.plain), 0) + (chips.length - 1) * sepPlain.length;
+    const leftAvail = Math.max(8, width - rightPlainWidth - 2);
+    const titleMax = Math.max(4, leftAvail - 12);
+    const leftStyled = ` ${renderWordmark(this.theme)} ${this.theme.muted('/')} ${this.theme.bold(truncateText(title, titleMax))}`;
+    const leftPadded = padAnsi(clipAnsi(leftStyled, leftAvail), leftAvail);
+    const rightStyled = chips.map((c) => c.styled).join(this.theme.muted(sepPlain));
+    const line = clipAnsi(`${leftPadded}  ${rightStyled}`, width);
+    let cursorX = leftAvail + 2;
+    for (let i = 0; i < chips.length; i += 1) {
+      const chip = chips[i];
+      const w = displayWidth(chip.plain);
+      this.hits.push({ x0: cursorX, x1: cursorX + w - 1, y0: 0, y1: 0, action: chip.action });
+      cursorX += w + sepPlain.length;
+    }
+    return [line];
   }
 
   private filteredConversations(): Conversation[] {
@@ -1077,20 +1166,33 @@ export class TuiApp {
   private buildSidebar(width: number, height: number): string[] {
     const lines: string[] = [];
     const list = this.filteredConversations();
-    const maxIndex = list.length; // 0 = New chat button, 1..N = conversations
+    const maxIndex = list.length; // 0 = New chat, 1..N = conversations
     if (this.sidebarIndex < 0) this.sidebarIndex = 0;
     if (this.sidebarIndex > maxIndex) this.sidebarIndex = maxIndex;
     const projectName = this.projectFilterId
       ? this.projects.find((p) => p.id === this.projectFilterId)?.name ?? this.projectFilterId
       : null;
     const filterText = `${this.sidebarFilter ? ` /${this.sidebarFilter}` : ''}${projectName ? ` · ${projectName}` : ''}`;
-    const header = `${this.theme.cyan(this.theme.bold('Chats'))} ${this.theme.muted(`(${list.length})`)}${this.theme.muted(filterText)}`;
-    lines.push(clipAnsi(header, width));
+    lines.push(
+      clipAnsi(
+        ` ${this.theme.cyan(this.theme.bold('Chats'))} ${this.theme.muted(`(${list.length})${filterText}`)}`,
+        width
+      )
+    );
 
-    // Always-visible New chat button.
     const newSelected = this.focus === 'sidebar' && this.sidebarIndex === 0;
-    const newLabel = `${newSelected ? this.theme.cyan('›') : ' '} ${newSelected ? this.theme.mint(this.theme.bold('+ New chat')) : this.theme.bold('+ New chat')} ${this.theme.muted('[n]')}`;
-    lines.push(newSelected ? this.inverse(padAnsi(newLabel, width)) : clipAnsi(newLabel, width));
+    const newPlain = `${newSelected ? '▌' : ' '} + New chat`;
+    const newStyled = newSelected
+      ? `${this.theme.mint('▌')} ${this.theme.mint(this.theme.bold('+ New chat'))}`
+      : `  ${this.theme.mint('+ New chat')}`;
+    const newTail = '  n';
+    lines.push(
+      clipAnsi(
+        `${padAnsi(newStyled, Math.max(4, width - 4))}${this.theme.muted(newTail)}`,
+        width
+      )
+    );
+    void newPlain;
 
     const convRows = Math.max(0, height - 2);
     if (convRows === 0) return lines;
@@ -1116,24 +1218,38 @@ export class TuiApp {
       }
       const conv = list[idx];
       const selected = this.focus === 'sidebar' && this.sidebarIndex === idx + 1;
-      const marker = conv.isRunning ? this.theme.cyan('◐') : conv.pinned ? this.theme.warning('★') : ' ';
-      const activeDot = conv.id === this.activeConversationId ? this.theme.mint('●') : ' ';
+      const isActive = conv.id === this.activeConversationId;
+      const marker = conv.isRunning
+        ? this.theme.cyan('◐')
+        : conv.pinned
+          ? this.theme.warning('★')
+          : isActive
+            ? this.theme.mint('●')
+            : this.theme.muted('○');
       const time = formatRelativeTime(conv.updatedAt).replace('just now', 'now');
       const timeWidth = 7;
-      const titleWidth = Math.max(4, width - 6 - timeWidth);
+      const titleWidth = Math.max(4, width - 7 - timeWidth);
       const title = truncateText(conv.title || '(untitled)', titleWidth);
-      let content = `${selected ? this.theme.cyan('›') : ' '} ${activeDot} ${marker} ${title}`;
-      content = padAnsi(content, width - timeWidth);
-      const line = `${content}${this.theme.muted(time.padStart(timeWidth).slice(-timeWidth))}`;
-      lines.push(selected ? this.inverse(padAnsi(line, width)) : clipAnsi(line, width));
+      const titleStyled = selected
+        ? this.theme.cyan(this.theme.bold(title))
+        : isActive
+          ? this.theme.bold(title)
+          : title;
+      const accent = selected ? this.theme.cyan('▌') : ' ';
+      const content = padAnsi(` ${accent} ${marker} ${titleStyled}`, width - timeWidth);
+      lines.push(
+        clipAnsi(
+          `${content}${this.theme.muted(time.padStart(timeWidth).slice(-timeWidth))}`,
+          width
+        )
+      );
     }
     return lines;
   }
 
   private buildMessageLines(width: number): string[] {
     const lines: string[] = [];
-    const cardWidth = Math.max(20, width - 1);
-    const innerWidth = Math.max(12, cardWidth - 4);
+    const innerWidth = Math.max(12, width - 2);
     const pushWrapped = (
       body: string[],
       text: string,
@@ -1172,80 +1288,69 @@ export class TuiApp {
         pushWrapped(body, raw, indent, styled);
       }
     };
-    const pushCard = (
-      role: 'user' | 'assistant',
-      roleLabel: string,
-      titleExtra: string,
-      meta: string,
-      body: string[]
-    ) => {
-      const borderColor = role === 'user' ? this.theme.mint.bind(this.theme) : this.theme.cyan.bind(this.theme);
-      const roleStyled =
-        role === 'user'
-          ? this.theme.mint(this.theme.bold(roleLabel))
-          : this.theme.cyan(this.theme.bold(roleLabel));
-      const title = titleExtra ? `${roleStyled} ${this.theme.muted(titleExtra)}` : roleStyled;
-      const titlePlainWidth = roleLabel.length + (titleExtra ? 1 + titleExtra.length : 0);
-      const used =
-        2 /* ╭─ */ +
-        1 /* space */ +
-        titlePlainWidth +
-        1 /* space */ +
-        (meta ? meta.length + 3 /* space meta space ─ */ : 0) +
-        1 /* ╮ */;
-      const fill = Math.max(0, cardWidth - used);
-      const right = meta ? ` ${this.theme.muted(meta)} ` : '';
-      const top = `${borderColor('╭─')} ${title} ${borderColor('─'.repeat(fill))}${
-        meta ? `${right}${borderColor('─')}` : ''
-      }${borderColor('╮')}`;
-      lines.push(` ${clipAnsi(top, cardWidth)}`);
-      const bodyLines = body.length > 0 ? body : [''];
-      for (const line of bodyLines) {
-        lines.push(
-          ` ${borderColor('│')} ${padAnsi(clipAnsi(line, innerWidth), innerWidth)} ${borderColor('│')}`
-        );
-      }
-      lines.push(` ${borderColor(`╰${'─'.repeat(Math.max(1, cardWidth - 2))}╯`)}`);
+    const addSeparator = () => {
+      lines.push(`  ${this.theme.dim('─'.repeat(Math.max(4, width - 4)))}`);
       lines.push('');
     };
 
     if (this.messages.length === 0) {
       if (!this.activeConversationId) {
+        const mark = renderMarkLines(this.theme, 7);
+        const right = [
+          renderWordmark(this.theme),
+          this.theme.muted('Many agents. One workspace.'),
+          '',
+          this.theme.muted('Type a message below to begin.'),
+          this.theme.muted('Space opens actions · ? for help'),
+        ];
+        const rows = Math.max(mark.length, right.length);
         lines.push('');
-        lines.push(`  ${this.theme.mint(this.theme.bold('Start a new conversation'))}`);
-        lines.push(
-          `  ${this.theme.muted(`Model: ${this.selectedModelName || '-'} · Policy: ${this.selectedPolicy} · Thinking: ${this.selectedThinking ?? 'model default'}`)}`
-        );
+        for (let i = 0; i < rows; i += 1) {
+          lines.push(`  ${padAnsi(mark[i] ?? '', 7)}  ${right[i] ?? ''}`);
+        }
         lines.push('');
         lines.push(
-          `  ${this.theme.slate('Type a message below. Slash commands like /plan or /permission are sent to the model.')}`
+          `  ${this.theme.muted(`Model ${this.selectedModelName || '-'} · Policy ${this.selectedPolicy} · Thinking ${this.selectedThinking ?? 'default'}`)}`
         );
-        lines.push(`  ${this.theme.muted('F2 model · F3 chat · F4 devices · F5 files · F6 artifacts · F7 context · F8 settings · F1 help')}`);
-        lines.push(`  ${this.theme.muted('Ctrl+K opens all actions (attach files, MCP, projects, admin, …). Share this device from F4.')}`);
         return lines;
       }
-      lines.push(`  ${this.theme.muted('No messages yet. Send a prompt to begin.')}`);
+      lines.push(`  ${this.theme.muted('No messages yet. Type below to begin.')}`);
       return lines;
     }
 
+    let firstMessage = true;
     for (const message of this.messages) {
+      if (!firstMessage) addSeparator();
+      firstMessage = false;
       const time = formatDateTime(message.createdAt).slice(11);
       if (message.role === 'user') {
-        const body: string[] = [];
+        lines.push(
+          `  ${this.theme.mint(this.theme.bold('❯ You'))} ${this.theme.muted(`· ${time}`)}`
+        );
         if (message.attachments && message.attachments.length > 0) {
-          body.push(
-            `${this.theme.muted(`Attachments: ${message.attachments.map((a) => a.name).join(', ')}`)}`
+          lines.push(
+            `  ${this.theme.muted(`Attached: ${message.attachments.map((a) => a.name).join(', ')}`)}`
           );
         }
-        pushMarkdown(body, message.content, '');
-        pushCard('user', 'You', '', time, body);
+        const body: string[] = [];
+        pushMarkdown(body, message.content, '  ');
+        lines.push(...body);
         continue;
       }
+      const streaming = message.isStreaming
+        ? ` ${this.theme.muted('·')} ${this.theme.cyan('streaming')}`
+        : message.stopReason === 'cancelled'
+          ? ` ${this.theme.muted('· cancelled')}`
+          : '';
+      lines.push(
+        `  ${this.theme.cyan(this.theme.bold('● Ensemble'))}${
+          message.modelDisplayName ? ` ${this.theme.muted(`· ${message.modelDisplayName}`)}` : ''
+        } ${this.theme.muted(`· ${time}`)}${streaming}`
+      );
       const body: string[] = [];
       if (message.thought?.trim()) {
-        body.push(this.theme.muted(this.theme.enabled ? '◆ Thinking' : '[thinking]'));
-        pushWrapped(body, message.thought.replace(/\s+$/, ''), '  ', (line) => this.theme.dim(line));
-        body.push('');
+        body.push(`  ${this.theme.muted(this.theme.enabled ? '◆ Thinking' : '[thinking]')}`);
+        pushWrapped(body, message.thought.replace(/\s+$/, ''), '    ', (line) => this.theme.dim(line));
       }
       if (message.toolCalls && message.toolCalls.length > 0) {
         for (const tool of message.toolCalls) {
@@ -1260,13 +1365,12 @@ export class TuiApp {
           const title = tool.title || tool.name || tool.toolCallId;
           const name = tool.name && tool.name !== title ? ` ${this.theme.muted(`(${tool.name})`)}` : '';
           body.push(
-            `${glyph} ${truncateText(title, Math.max(12, innerWidth - 18))}${name} ${this.theme.muted(`— ${tool.status.replace(/_/g, ' ')}`)}`
+            `  ${glyph} ${truncateText(title, Math.max(12, innerWidth - 18))}${name} ${this.theme.muted(`— ${tool.status.replace(/_/g, ' ')}`)}`
           );
         }
-        body.push('');
       }
       if (message.plan && message.plan.length > 0) {
-        body.push(this.theme.indigo(this.theme.bold('Plan')));
+        body.push(`  ${this.theme.indigo(this.theme.bold('Plan'))}`);
         for (const entry of message.plan) {
           const glyph =
             entry.status === 'completed'
@@ -1286,9 +1390,8 @@ export class TuiApp {
                 : entry.status === 'in_progress'
                   ? this.theme.cyan(entry.content)
                   : this.theme.muted(entry.content);
-          body.push(`${glyph} ${truncateText(color, Math.max(10, innerWidth - 4))}`);
+          body.push(`  ${glyph} ${truncateText(color, Math.max(10, innerWidth - 6))}`);
         }
-        body.push('');
       }
       if (message.permissions && message.permissions.length > 0) {
         for (const permission of message.permissions) {
@@ -1302,37 +1405,32 @@ export class TuiApp {
                   )
                 : this.theme.muted('cancelled');
           body.push(
-            `${this.theme.muted('◆')} ${truncateText(title, Math.max(10, innerWidth - 24))} ${this.theme.muted('→')} ${status}`
+            `  ${this.theme.muted('◆')} ${truncateText(title, Math.max(10, innerWidth - 24))} ${this.theme.muted('→')} ${status}`
           );
         }
-        body.push('');
       }
-      if (message.content?.trim()) {
-        pushMarkdown(body, message.content.replace(/\s+$/, ''), '');
+      const hasContent = Boolean(message.content?.trim());
+      if (hasContent) {
+        if (body.length > 0) body.push('');
+        pushMarkdown(body, message.content.replace(/\s+$/, ''), '  ');
       } else if (message.isStreaming) {
-        body.push(this.theme.cyan('▌'));
+        if (body.length > 0) body.push('');
+        body.push(`  ${this.theme.cyan('▌')}`);
       }
       if (message.error) {
-        body.push('');
-        body.push(`${this.theme.danger('Error:')} ${message.error}`);
+        if (body.length > 0) body.push('');
+        body.push(`  ${this.theme.danger('Error:')} ${message.error}`);
       }
-      while (body.length > 0 && body[body.length - 1] === '') body.pop();
-      const extra =
-        message.isStreaming
-          ? 'streaming'
-          : message.stopReason === 'cancelled'
-            ? 'cancelled'
-            : '';
-      const meta = [time, extra].filter(Boolean).join(' · ');
-      pushCard('assistant', 'Ensemble', message.modelDisplayName ? `· ${message.modelDisplayName}` : '', meta, body);
+      lines.push(...body);
     }
     if (this.activeTurn && !this.messages.some((m) => m.role === 'assistant' && m.isStreaming)) {
-      pushCard('assistant', 'Ensemble', '', 'working', [this.theme.cyan('◐ waiting for response…')]);
+      if (!firstMessage) addSeparator();
+      lines.push(`  ${this.theme.cyan('● Ensemble')} ${this.theme.muted('· working')}`);
+      lines.push(`  ${this.theme.cyan('◐ waiting for response…')}`);
     }
     if (this.progress && this.progress.step !== 'ready') {
       lines.push(`  ${this.theme.muted(`◐ ${this.progress.label} ${this.progress.progress}%`)}`);
     }
-    while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
     return lines;
   }
 
@@ -1422,17 +1520,13 @@ export class TuiApp {
     const extras: string[] = [];
     if (this.pendingAttachments.length > 0) {
       extras.push(
-        `  ${this.theme.muted('Attachments:')} ${this.pendingAttachments
-          .map((a) => `${a.name} (${formatBytes(a.size)})`)
+        `  ${this.theme.muted('Attached:')} ${this.pendingAttachments
+          .map((a) => a.name)
           .join(', ')}`
       );
     }
     if (this.queue.length > 0) {
-      extras.push(
-        `  ${this.theme.warning(`Queued prompts (${this.queue.length}):`)} ${this.queue
-          .map((q) => truncateText(q.content.replace(/\s+/g, ' '), 28))
-          .join(' · ')}`
-      );
+      extras.push(`  ${this.theme.warning(`Queued (${this.queue.length})`)} ${this.theme.muted('· Space → Manage queued prompts')}`);
     }
     if (this.progress && this.progress.step !== 'ready') {
       extras.push(`  ${this.theme.cyan('◐')} ${this.theme.muted(`${this.progress.label} ${this.progress.progress}%`)}`);
@@ -1448,7 +1542,7 @@ export class TuiApp {
         if (prompt.enabled && `/${prompt.slug}`.startsWith(prefix)) commandNames.add(`/${prompt.slug}`);
       }
       if (commandNames.size > 0) {
-        extras.push(`  ${this.theme.muted('Commands:')} ${Array.from(commandNames).slice(0, 8).join(' ')}`);
+        extras.push(`  ${this.theme.cyan('Commands:')} ${Array.from(commandNames).slice(0, 8).join('  ')}`);
       }
     }
     const innerWidth = Math.max(10, width - 4);
@@ -1459,11 +1553,11 @@ export class TuiApp {
       const start = Math.max(0, Math.min(cursorLine - maxInputLines + 1, shown.length - maxInputLines));
       shown = shown.slice(start, start + maxInputLines);
     }
-    const title = this.theme.muted(' Message ');
-    const borderColor = focused ? this.theme.cyan.bind(this.theme) : this.theme.muted.bind(this.theme);
-    const topRest = Math.max(0, width - 2 - stripAnsi(title).length - 1);
+    const borderColor = focused
+      ? this.theme.cyan.bind(this.theme)
+      : this.theme.muted.bind(this.theme);
     const lines: string[] = [...extras];
-    lines.push(`${borderColor('╭─')}${title}${borderColor(`${'─'.repeat(topRest)}╮`)}`);
+    lines.push(borderColor(`╭${'─'.repeat(Math.max(1, width - 2))}╮`));
     for (const line of shown) {
       lines.push(`${borderColor('│')} ${padAnsi(line, innerWidth)} ${borderColor('│')}`);
     }
@@ -1471,32 +1565,29 @@ export class TuiApp {
     return lines;
   }
 
-  private buildFooter(width: number): string[] {
+  private buildFooter(width: number): string {
     const overlay = this.overlays.length > 0;
-    const mode =
-      overlay
-        ? 'OVERLAY'
-        : this.focus === 'sidebar'
-          ? 'NORMAL · SIDEBAR'
-          : this.focus === 'chat'
-            ? 'NORMAL · CHAT'
-            : 'INSERT · COMPOSER';
-    const badge =
-      this.focus === 'sidebar' || this.focus === 'chat' || overlay
-        ? this.theme.cyan(this.theme.bold(` ${mode} `))
-        : this.theme.mint(this.theme.bold(` ${mode} `));
-    const context = overlay
-      ? 'Esc close · Enter choose · arrows/j/k navigate'
+    const mode = overlay
+      ? 'OVERLAY'
       : this.focus === 'sidebar'
-        ? 'j/k move · gg/G top/bottom · Enter open · n new chat · / filter · P project · p pin · r rename · d delete · e end · c cancel · i compose'
+        ? 'NORMAL'
         : this.focus === 'chat'
-          ? 'j/k scroll · gg/G top/bottom · PgUp/PgDn · h sidebar · l/i compose · Esc cancel/compose · : commands · ? help'
-          : 'Enter send · Alt+Enter newline · Esc normal · Tab pane · / slash commands';
-    const line1 = ` ${badge} ${this.toast ? this.styleToast(this.toast.text) : this.theme.muted(context)}`;
-    const shortcuts =
-      '? help · F2 model · F3 chat · F4 devices · F5 files · F6 artifacts · F7 ctx · F8 settings · F9 admin · : commands · ^Q quit';
-    const line2 = ` ${this.theme.muted(shortcuts)}`;
-    return [clipAnsi(line1, width), clipAnsi(line2, width)];
+          ? 'NORMAL'
+          : 'INSERT';
+    const badge = overlay
+      ? this.theme.cyan(this.theme.bold(` ${mode} `))
+      : this.focus === 'composer'
+        ? this.theme.mint(this.theme.bold(` ${mode} `))
+        : this.theme.cyan(this.theme.bold(` ${mode} `));
+    const context = overlay
+      ? 'j/k or ↑↓ · Enter/click choose · Esc close'
+      : this.focus === 'sidebar'
+        ? 'j/k move · Enter open · n new chat · / filter · Space actions · ? help'
+        : this.focus === 'chat'
+          ? 'j/k scroll · h sidebar · i/l compose · Esc cancel · Space actions · ? help'
+          : 'Enter send · Alt+Enter newline · Esc normal · Tab pane · / slash · ? help';
+    const content = this.toast ? this.styleToast(this.toast.text) : this.theme.muted(context);
+    return clipAnsi(` ${badge} ${content}`, width);
   }
 
   private padLines(lines: string[], height: number, width: number): string[] {
@@ -1510,13 +1601,16 @@ export class TuiApp {
   private render(): void {
     const cols = Math.max(40, this.screen.cols);
     const rows = Math.max(12, this.screen.rows);
-    const maxComposerInput = Math.max(1, Math.min(5, rows - 17));
+    this.hits = [];
+    this.pendingModalHits = [];
+    const maxComposerInput = Math.max(1, Math.min(4, rows - 14));
     const composer = this.buildComposer(cols, maxComposerInput);
     const header = this.buildHeader(cols);
-    const footer = this.buildFooter(cols);
+    const footer = [this.buildFooter(cols)];
     const sidebarWidth =
-      this.sidebarHidden || cols < 72 ? 0 : Math.min(36, Math.max(22, Math.floor(cols * 0.26)));
+      this.sidebarHidden || cols < 78 ? 0 : Math.min(30, Math.max(22, Math.floor(cols * 0.22)));
     const chatWidth = cols - (sidebarWidth > 0 ? sidebarWidth + 1 : 0);
+    const mainTop = header.length;
     const mainHeight = Math.max(1, rows - header.length - composer.length - footer.length);
     const sidebar = sidebarWidth > 0 ? this.buildSidebar(sidebarWidth, mainHeight) : [];
     const chat = this.buildChat(chatWidth, mainHeight);
@@ -1529,6 +1623,74 @@ export class TuiApp {
         mainLines.push(padAnsi(chat[i] ?? '', chatWidth));
       }
     }
+    const composerTop = mainTop + mainHeight;
+    const footerTop = composerTop + composer.length;
+    const chatX = sidebarWidth > 0 ? sidebarWidth + 1 : 0;
+    this.layout = {
+      cols,
+      rows,
+      headerHeight: header.length,
+      footerHeight: footer.length,
+      sidebarWidth,
+      sidebarTop: mainTop,
+      mainTop,
+      mainHeight,
+      chatX,
+      chatWidth,
+      composerTop,
+      composerHeight: composer.length,
+      footerTop,
+    };
+
+    // Mouse hit regions for the main screen.
+    if (sidebarWidth > 0) {
+      const list = this.filteredConversations();
+      this.hits.push({
+        x0: 0,
+        x1: sidebarWidth - 1,
+        y0: mainTop + 1,
+        y1: mainTop + 1,
+        action: () => this.newConversationDraft(),
+      });
+      const convRows = Math.max(0, mainHeight - 2);
+      for (let row = 0; row < convRows; row += 1) {
+        const idx = this.sidebarScroll + row;
+        const conv = list[idx];
+        if (!conv) break;
+        const y = mainTop + 2 + row;
+        this.hits.push({
+          x0: 0,
+          x1: sidebarWidth - 1,
+          y0: y,
+          y1: y,
+          action: () => {
+            this.runAction(async () => {
+              await this.openConversation(conv.id);
+              this.focus = 'chat';
+            });
+          },
+        });
+      }
+    }
+    this.hits.push({
+      x0: chatX,
+      x1: cols - 1,
+      y0: mainTop,
+      y1: mainTop + mainHeight - 1,
+      action: () => {
+        this.focus = 'chat';
+      },
+    });
+    this.hits.push({
+      x0: 0,
+      x1: cols - 1,
+      y0: composerTop,
+      y1: composerTop + composer.length - 1,
+      action: () => {
+        this.focus = 'composer';
+      },
+    });
+
     let lines = [...header, ...mainLines, ...composer, ...footer];
     const overlay = this.overlays[this.overlays.length - 1];
     if (overlay) {
@@ -1544,6 +1706,7 @@ export class TuiApp {
     cols: number,
     rows: number
   ): { lines: string[]; x: number; y: number } {
+    this.pendingModalHits = [];
     const colors = {
       border: this.theme.muted.bind(this.theme),
       title: this.theme.mint.bind(this.theme),
@@ -1551,13 +1714,15 @@ export class TuiApp {
     let width = Math.min(cols - 4, 90);
     let content: string[] = [];
     let footer = '';
+    let formSaveText = '';
+    let formCancelText = '';
     switch (overlay.kind) {
       case 'form': {
         width = Math.min(cols - 4, 96);
         content = this.buildFormContent(overlay, width - 4);
-        footer = overlay.submitLabel
-          ? `Ctrl+S ${overlay.submitLabel} · Tab/↑↓ field · Enter next/toggle · Esc cancel`
-          : 'Ctrl+S save · Tab/↑↓ field · Enter next/toggle · Esc cancel';
+        formSaveText = `[ ${overlay.submitLabel ?? 'Save'} ]`;
+        formCancelText = '[ Cancel ]';
+        footer = `${formSaveText}  ${formCancelText}  · Tab/↑↓ field · Ctrl+S save · Esc cancel`;
         break;
       }
       case 'picker': {
@@ -1566,8 +1731,8 @@ export class TuiApp {
         footer =
           overlay.footer ??
           (overlay.searchable
-            ? 'type to search · ↑↓ select · Enter choose · Esc close'
-            : 'j/k or ↑↓ select · Enter choose · Esc close');
+            ? 'type to search · j/k or ↑↓ · Enter/click choose · Esc close'
+            : 'j/k or ↑↓ · Enter/click choose · Esc close');
         break;
       }
       case 'text': {
@@ -1603,9 +1768,9 @@ export class TuiApp {
         break;
       }
       case 'devices': {
-        width = Math.min(cols - 4, 100);
+        width = Math.min(cols - 4, 96);
         content = this.buildDevicesContent(overlay, width - 4);
-        footer = 'e on/off · a attach · s settings · l activity · x stop all · r refresh · Esc close';
+        footer = 'j/k or ↑↓ select · Enter/click run · Esc close';
         break;
       }
     }
@@ -1630,6 +1795,46 @@ export class TuiApp {
       : box;
     const x = Math.max(1, Math.floor((cols - width) / 2));
     const y = Math.max(1, Math.floor((rows - boxWithFooter.length) / 2));
+    for (const hit of this.pendingModalHits) {
+      if (hit.line < 0 || hit.line >= body.length) continue;
+      const endLine = Math.min(body.length - 1, hit.lineEnd ?? hit.line);
+      const x0 = Math.max(0, hit.x0 ?? 0);
+      const x1 = Math.min(width - 4, hit.x1 ?? width - 4);
+      this.hits.push({
+        modal: true,
+        x0: x + 2 + x0,
+        x1: x + 2 + x1,
+        y0: y + 1 + hit.line,
+        y1: y + 1 + endLine,
+        action: hit.action,
+      });
+    }
+    if (overlay.kind === 'form' && footer && formSaveText) {
+      const hintLine = body.length + 1; // body + blank line + hint line inside the box
+      const baseX = x + 2;
+      const saveWidth = displayWidth(formSaveText);
+      const cancelStart = baseX + saveWidth + 2;
+      const cancelWidth = displayWidth(formCancelText);
+      const row = y + 1 + hintLine;
+      this.hits.push({
+        modal: true,
+        x0: baseX,
+        x1: baseX + saveWidth - 1,
+        y0: row,
+        y1: row,
+        action: () => {
+          void this.submitForm(overlay);
+        },
+      });
+      this.hits.push({
+        modal: true,
+        x0: cancelStart,
+        x1: cancelStart + cancelWidth - 1,
+        y0: row,
+        y1: row,
+        action: () => this.closeTopOverlay(true),
+      });
+    }
     return { lines: boxWithFooter, x, y };
   }
 
@@ -1748,20 +1953,41 @@ export class TuiApp {
         overlay.scroll = Math.max(0, range.end - bodyHeight + 4);
       }
     }
-    return lines.slice(overlay.scroll, overlay.scroll + bodyHeight);
+    const visibleStart = overlay.scroll;
+    const visibleEnd = overlay.scroll + bodyHeight - 1;
+    for (let i = 0; i < fieldRanges.length; i += 1) {
+      const r = fieldRanges[i];
+      const vs = Math.max(r.start, visibleStart);
+      const ve = Math.min(r.end, visibleEnd);
+      if (vs > ve) continue;
+      this.pendingModalHits.push({
+        line: vs - visibleStart,
+        lineEnd: ve - visibleStart,
+        action: () => {
+          overlay.active = i;
+          const field = overlay.fields[i];
+          if (field?.type === 'boolean') field.value = !Boolean(field.value);
+          else if (field?.type === 'select') this.cycleSelect(field, 1);
+          else if (field) field.cursor = String(field.value ?? '').length;
+          overlay.error = undefined;
+          this.requestRender();
+        },
+      });
+    }
+    return lines.slice(visibleStart, visibleStart + bodyHeight);
   }
 
   private buildPickerContent(overlay: PickerOverlay, width: number): string[] {
-    const lines: string[] = [];
+    const prelude: string[] = [];
     if (overlay.description) {
       for (const line of wrapStyledLines(overlay.description, width, (l) => this.theme.muted(l))) {
-        lines.push(line);
+        prelude.push(line);
       }
-      lines.push('');
+      prelude.push('');
     }
     if (overlay.searchable) {
-      lines.push(`${this.theme.cyan('Search:')} ${overlay.query}${this.theme.cyan('▌')}`);
-      lines.push('');
+      prelude.push(`${this.theme.cyan('Search:')} ${overlay.query}${this.theme.cyan('▌')}`);
+      prelude.push('');
     }
     const needle = overlay.query.trim().toLowerCase();
     const filtered = overlay.query
@@ -1774,23 +2000,22 @@ export class TuiApp {
         )
       : overlay.items;
     if (filtered.length === 0) {
-      lines.push(this.theme.muted('  No matching items.'));
-      return lines;
+      return [...prelude, this.theme.muted('  No matching items.')];
     }
     if (overlay.index >= filtered.length) overlay.index = filtered.length - 1;
     if (overlay.index < 0) overlay.index = 0;
-    const bodyHeight = Math.max(3, Math.min(this.rowsForOverlay(), 30) - 4 - lines.length);
+    const bodyHeight = Math.max(2, Math.min(this.rowsForOverlay(), 30) - 4 - prelude.length);
     if (overlay.index < overlay.scroll) overlay.scroll = overlay.index;
     if (overlay.index >= overlay.scroll + bodyHeight) {
       overlay.scroll = overlay.index - bodyHeight + 1;
     }
     let lastGroup = '';
-    const rendered: string[] = [];
+    const rendered: Array<{ line: string; group?: string; itemIndex?: number }> = [];
     for (let i = 0; i < filtered.length; i += 1) {
       const item = filtered[i];
       if (item.group && item.group !== lastGroup) {
         lastGroup = item.group;
-        rendered.push(this.theme.cyan(this.theme.bold(`  ${item.group}`)));
+        rendered.push({ line: this.theme.cyan(this.theme.bold(`  ${item.group}`)), group: item.group });
       }
       const selected = i === overlay.index;
       const mark = item.selected ? this.theme.mint('✓') : ' ';
@@ -1812,13 +2037,32 @@ export class TuiApp {
         : selected
           ? this.theme.cyan(this.theme.bold(item.label))
           : accent(item.label);
-      const detail = item.detail ? ` ${this.theme.muted(`— ${truncateText(item.detail, Math.max(16, width - item.label.length - 10))}`)}` : '';
+      const detail = item.detail
+        ? ` ${this.theme.muted(`— ${truncateText(item.detail, Math.max(16, width - item.label.length - 10))}`)}`
+        : '';
       let row = `${arrow} ${mark} ${label}${badge}${detail}`;
       if (selected) row = this.inverse(padAnsi(row, width));
-      rendered.push(row);
+      rendered.push({ line: row, itemIndex: i });
     }
     const start = Math.max(0, overlay.scroll);
-    return [...lines, ...rendered.slice(start, start + bodyHeight)];
+    const slice = rendered.slice(start, start + bodyHeight);
+    for (let j = 0; j < slice.length; j += 1) {
+      const rowInfo = slice[j];
+      if (rowInfo.itemIndex === undefined) continue;
+      const item = filtered[rowInfo.itemIndex];
+      this.pendingModalHits.push({
+        line: prelude.length + j,
+        action: () => {
+          if (!item || item.disabled) return;
+          overlay.index = rowInfo.itemIndex!;
+          this.removeOverlay(overlay);
+          this.runAction(async () => {
+            await overlay.onSelect(item);
+          });
+        },
+      });
+    }
+    return [...prelude, ...slice.map((entry) => entry.line)];
   }
 
   private buildTextContent(overlay: TextOverlay, width: number): string[] {
@@ -1832,9 +2076,27 @@ export class TuiApp {
   private buildConfirmContent(overlay: ConfirmOverlay, width: number): string[] {
     const lines = wrapStyledLines(overlay.message, width);
     lines.push('');
+    const confirmLabel = overlay.confirmLabel ?? 'Confirm';
     lines.push(
-      `${this.theme.danger(overlay.danger ? (overlay.confirmLabel ?? 'Confirm') : (overlay.confirmLabel ?? 'Confirm'))} ${this.theme.muted('(y/Enter)')}   ${this.theme.muted('Cancel (n/Esc)')}`
+      `${this.theme.danger(`[ ${confirmLabel} ]`)}  ${this.theme.muted('[ Cancel ]')}`
     );
+    const line = lines.length - 1;
+    const confirmWidth = displayWidth(`[ ${confirmLabel} ]`);
+    this.pendingModalHits.push({
+      line,
+      x0: 0,
+      x1: confirmWidth,
+      action: () => {
+        this.removeOverlay(overlay);
+        overlay.resolve(true);
+      },
+    });
+    this.pendingModalHits.push({
+      line,
+      x0: confirmWidth + 2,
+      x1: Math.min(width, confirmWidth + 2 + displayWidth('[ Cancel ]')),
+      action: () => this.closeTopOverlay(true),
+    });
     return lines;
   }
 
@@ -1852,6 +2114,11 @@ export class TuiApp {
     const options = p.options ?? [];
     if (options.length === 0) {
       lines.push(this.theme.warning('No options provided; pressing Enter will cancel.'));
+      const line = lines.length - 1;
+      this.pendingModalHits.push({
+        line,
+        action: () => overlay.resolve({ cancelled: true }),
+      });
     }
     for (let i = 0; i < options.length; i += 1) {
       const opt = options[i];
@@ -1860,6 +2127,14 @@ export class TuiApp {
       const label = allow ? this.theme.success(opt.name) : this.theme.warning(opt.name);
       const row = `${selected ? this.theme.cyan('›') : ' '} ${i + 1}) ${label} ${this.theme.muted(`(${opt.kind})`)}`;
       lines.push(selected ? this.inverse(padAnsi(row, width)) : row);
+      const line = lines.length - 1;
+      this.pendingModalHits.push({
+        line,
+        action: () => {
+          overlay.selected = i;
+          overlay.resolve({ optionId: opt.optionId });
+        },
+      });
     }
     return lines;
   }
@@ -1892,6 +2167,14 @@ export class TuiApp {
       const label = choice.id === 'deny' ? this.theme.warning(choice.label) : this.theme.success(choice.label);
       const row = `${selected ? this.theme.cyan('›') : ' '} ${i + 1}) ${label} ${this.theme.muted(`(${choice.hint})`)}`;
       lines.push(selected ? this.inverse(padAnsi(row, width)) : row);
+      const line = lines.length - 1;
+      this.pendingModalHits.push({
+        line,
+        action: () => {
+          overlay.selected = i;
+          overlay.resolve(choice.id);
+        },
+      });
     }
     return lines;
   }
@@ -1899,6 +2182,12 @@ export class TuiApp {
   private buildFilesContent(overlay: FilesOverlay, width: number): string[] {
     const lines: string[] = [];
     lines.push(`${this.theme.muted('Path:')} /${overlay.path}`);
+    this.pendingModalHits.push({
+      line: 0,
+      action: () => {
+        this.runAction(() => this.filesGoParent(overlay));
+      },
+    });
     lines.push('');
     if (overlay.loading) {
       lines.push(this.theme.muted('  Loading…'));
@@ -1925,64 +2214,188 @@ export class TuiApp {
       row = padAnsi(row, width - metaWidth);
       row += `${this.theme.muted(size)} ${this.theme.muted(modified)}`;
       lines.push(selected ? this.inverse(padAnsi(row, width)) : row);
+      const line = lines.length - 1;
+      this.pendingModalHits.push({
+        line,
+        action: () => {
+          overlay.index = i;
+          this.runAction(() => this.filesOpenEntry(overlay, entry));
+        },
+      });
     }
     return lines;
   }
 
-  private buildDevicesContent(_overlay: DevicesOverlay, _width: number): string[] {
+  private deviceActionItems(): Array<{
+    id: 'enable' | 'disable' | 'attach' | 'settings' | 'activity' | 'stop' | 'refresh';
+    label: string;
+    detail?: string;
+  }> {
+    const agent = this.deviceAgent;
+    const settings = agent?.getSettings();
+    if (!agent || !settings) return [];
+    const items: Array<{
+      id: 'enable' | 'disable' | 'attach' | 'settings' | 'activity' | 'stop' | 'refresh';
+      label: string;
+      detail?: string;
+    }> = [];
+    if (!settings.enabled) {
+      items.push({
+        id: 'enable',
+        label: this.activeConversationId
+          ? 'Enable remote control & share this chat'
+          : 'Enable remote control',
+      });
+    } else {
+      items.push({ id: 'disable', label: 'Disable remote control' });
+      if (this.activeConversationId) {
+        const attached = agent.isAttached(this.activeConversationId);
+        items.push({
+          id: 'attach',
+          label: attached
+            ? 'Detach this device from this chat'
+            : 'Share this chat with this device',
+        });
+      }
+    }
+    items.push({
+      id: 'settings',
+      label: 'Remote control settings',
+      detail: `approval ${settings.approvalMode}`,
+    });
+    items.push({
+      id: 'activity',
+      label: 'Activity log',
+      detail: `${this.deviceActivity.length} entries`,
+    });
+    items.push({ id: 'stop', label: 'Stop all calls & detach all chats' });
+    items.push({ id: 'refresh', label: 'Refresh status' });
+    return items;
+  }
+
+  private runDeviceAction(actionId: string): void {
+    const agent = this.deviceAgent;
+    if (!agent) return;
+    const settings = agent.getSettings();
+    if (actionId === 'enable') {
+      agent.updateSettings({ enabled: true });
+      this.pendingAutoAttachId = this.activeConversationId;
+      this.setToast(
+        this.activeConversationId
+          ? 'Enabling remote control and sharing this chat…'
+          : 'Remote control enabled. Send a message, then choose Share this chat.',
+        'info',
+        3500
+      );
+      return;
+    }
+    if (actionId === 'disable') {
+      this.pendingAutoAttachId = null;
+      agent.updateSettings({ enabled: false });
+      this.setToast('Remote control disabled.', 'info', 2000);
+      return;
+    }
+    if (actionId === 'attach') {
+      if (!settings.enabled) {
+        this.setToast('Enable remote control first.', 'warning');
+        return;
+      }
+      if (!agent.isRegistered()) {
+        this.setToast('Device is still registering — wait until it says ready.', 'warning');
+        return;
+      }
+      if (!this.activeConversationId) {
+        this.setToast('Send a message first to create a chat.', 'warning');
+        return;
+      }
+      const attached = agent.toggleAttach(this.activeConversationId);
+      this.setToast(
+        attached
+          ? `Shared with ${this.activeConversationId}. Waiting for server confirmation…`
+          : `Detached from ${this.activeConversationId}.`,
+        'success',
+        2500
+      );
+      return;
+    }
+    if (actionId === 'settings') {
+      this.openRemoteControlSettingsForm();
+      return;
+    }
+    if (actionId === 'activity') {
+      this.openText('Remote control activity', this.buildDeviceActivityText(), 'Esc close');
+      return;
+    }
+    if (actionId === 'stop') {
+      agent.stopAll();
+      this.setToast('Stopped all remote calls and detached every chat.', 'success');
+      return;
+    }
+    if (actionId === 'refresh') {
+      agent.refreshRegistration();
+      this.setToast('Refreshing device status…', 'info', 1500);
+    }
+  }
+
+  private buildDevicesContent(overlay: DevicesOverlay, width: number): string[] {
     const agent = this.deviceAgent;
     const settings = agent?.getSettings();
     const lines: string[] = [];
     if (!agent || !settings) {
-      lines.push(this.theme.muted('Remote control is not initialized.'));
-      return lines;
+      return [this.theme.muted('Remote control is not initialized.')];
     }
+    const actions = this.deviceActionItems();
+    if (overlay.index >= actions.length) overlay.index = actions.length - 1;
+    if (overlay.index < 0) overlay.index = 0;
     const support = agent.getPlatformSupport();
     const tools = getSupportedTools(settings, platformFromNode(), support).map((t) => t.name);
-    lines.push(this.theme.bold('  This device'));
-    lines.push(
-      `    Status: ${settings.enabled ? (this.deviceRegistered ? this.theme.success('registered and online') : this.theme.warning('registering…')) : this.theme.muted('off')}`
-    );
-    lines.push(`    Name: ${settings.name} · ID: ${settings.deviceId}`);
-    lines.push(`    Approval: ${settings.approvalMode} · Working dir: ${settings.workingDir}`);
-    lines.push(
-      `    Capabilities: ${(Object.keys(settings.capabilities) as Array<keyof typeof settings.capabilities>)
-        .filter((k) => settings.capabilities[k])
-        .join(', ') || 'none'}`
-    );
-    lines.push(`    Tools: ${tools.join(', ') || 'none'}`);
     const attached = agent.getAttachedConversationIds();
+    const status = !settings.enabled
+      ? this.theme.muted('off')
+      : agent.isRegistered()
+        ? this.theme.success('● registered and online')
+        : this.theme.warning('◐ registering…');
+    lines.push(`${this.theme.bold(settings.name)}  ${status}`);
     lines.push(
-      `    Attached chats: ${
-        attached.length > 0
-          ? attached.map((id) => (id === this.activeConversationId ? this.theme.cyan(`${id} (current)`) : id)).join(', ')
-          : 'none'
-      }`
+      this.theme.muted(
+        `${tools.length} tools (${tools.slice(0, 4).join(', ')}${tools.length > 4 ? ', …' : ''}) · ${settings.approvalMode} · dir ${settings.workingDir}`
+      )
     );
     lines.push(
-      `    Active calls: ${agent.getActiveCallCount()}${
-        this.activeConversationId ? ` · current chat attached: ${agent.isAttached(this.activeConversationId) ? 'yes' : 'no'}` : ''
-      }`
+      attached.length > 0
+        ? `${this.theme.muted('Shared with:')} ${attached
+            .map((id) => (id === this.activeConversationId ? this.theme.cyan(`${id} (this chat)`) : id))
+            .join(', ')}`
+        : this.theme.muted('Not shared with any chat')
     );
-    lines.push('');
-    lines.push(this.theme.bold('  Your devices (server)'));
-    if (this.devices.length === 0) {
-      lines.push(this.theme.muted('    No devices registered for this account yet.'));
-    } else {
-      for (const device of this.devices) {
-        const offline = !device.online ? this.theme.muted(' (offline)') : '';
-        const self = device.deviceId === settings.deviceId ? this.theme.mint(' (this device)') : '';
-        const attachedCount = device.attachedConversationIds.length;
-        lines.push(
-          `    ${device.online ? this.theme.success('●') : this.theme.muted('○')} ${device.name}${self}${offline} · ${device.platform} · attached ${attachedCount}`
-        );
-        if (attachedCount > 0) {
-          lines.push(`      chats: ${device.attachedConversationIds.join(', ')}`);
-        }
-      }
+    if (this.deviceRejectReason) {
+      lines.push(this.theme.danger(`Server rejected registration: ${this.deviceRejectReason}`));
     }
     lines.push('');
-    lines.push(this.theme.muted('  Remote control is off by default. Enable it with e, then attach it to a chat with a.'));
+    for (let i = 0; i < actions.length; i += 1) {
+      const action = actions[i];
+      const selected = i === overlay.index;
+      const arrow = selected ? this.theme.cyan('›') : ' ';
+      const label = selected
+        ? this.theme.cyan(this.theme.bold(action.label))
+        : action.id === 'disable' || action.id === 'stop'
+          ? this.theme.danger(action.label)
+          : action.id === 'enable' || action.id === 'attach'
+            ? this.theme.mint(action.label)
+            : action.label;
+      const detail = action.detail ? ` ${this.theme.muted(`— ${action.detail}`)}` : '';
+      let row = `${arrow} ${label}${detail}`;
+      if (selected) row = this.inverse(padAnsi(row, width));
+      lines.push(row);
+      const line = lines.length - 1;
+      this.pendingModalHits.push({
+        line,
+        action: () => {
+          overlay.index = i;
+          this.runDeviceAction(action.id);
+        },
+      });
+    }
     return lines;
   }
 
@@ -2105,6 +2518,16 @@ export class TuiApp {
 
   private handleKey(str: string, key: KeyInfo): void {
     if (this.closed) return;
+    if (key.mouse) {
+      this.handleMouse(key.mouse);
+      this.requestRender();
+      return;
+    }
+    if (key.paste) {
+      this.handlePaste(str);
+      this.requestRender();
+      return;
+    }
     if (key.ctrl && key.name === 'q') {
       this.shutdown(0);
       return;
@@ -2116,6 +2539,79 @@ export class TuiApp {
       this.handleMainKey(str, key);
     }
     this.requestRender();
+  }
+
+  private handleMouse(event: MouseEvent): void {
+    const overlay = this.overlays[this.overlays.length - 1];
+    if (overlay) {
+      if (event.button === 'wheelUp' || event.button === 'wheelDown') {
+        this.handleOverlayKey(overlay, '', {
+          name: event.button === 'wheelUp' ? 'up' : 'down',
+        });
+        return;
+      }
+      if (event.action !== 'press') return;
+      const x = event.x;
+      const y = event.y;
+      const matches = this.hits.filter(
+        (hit) => hit.modal && x >= hit.x0 && x <= hit.x1 && y >= hit.y0 && y <= hit.y1
+      );
+      if (matches.length > 0) matches[matches.length - 1].action();
+      return;
+    }
+    if (event.button === 'wheelUp' || event.button === 'wheelDown') {
+      const direction = event.button === 'wheelUp' ? 1 : -1;
+      if (
+        this.layout.sidebarWidth > 0 &&
+        event.x < this.layout.sidebarWidth &&
+        event.y >= this.layout.mainTop
+      ) {
+        const list = this.filteredConversations();
+        this.sidebarIndex = Math.max(
+          0,
+          Math.min(list.length, this.sidebarIndex - direction)
+        );
+        return;
+      }
+      if (event.y >= this.layout.mainTop && event.y < this.layout.composerTop) {
+        this.chatAutoScroll = false;
+        this.chatScroll = Math.max(0, this.chatScroll + direction * 3);
+        if (this.chatScroll === 0) this.chatAutoScroll = true;
+      }
+      return;
+    }
+    if (event.action !== 'press') return;
+    const x = event.x;
+    const y = event.y;
+    const matches = this.hits.filter(
+      (hit) => !hit.modal && x >= hit.x0 && x <= hit.x1 && y >= hit.y0 && y <= hit.y1
+    );
+    if (matches.length > 0) matches[matches.length - 1].action();
+  }
+
+  private handlePaste(text: string): void {
+    if (!text) return;
+    const overlay = this.overlays[this.overlays.length - 1];
+    if (overlay) {
+      if (overlay.kind === 'form') {
+        const field = overlay.fields[overlay.active];
+        if (!field || field.type === 'boolean' || field.type === 'select') return;
+        const clean =
+          field.type === 'textarea' ? text.replace(/\r\n/g, '\n') : text.replace(/[\r\n]+/g, ' ');
+        this.insertFormText(field, clean);
+        overlay.error = undefined;
+        return;
+      }
+      if (overlay.kind === 'picker' && overlay.searchable) {
+        overlay.query += text.replace(/[\r\n]+/g, ' ').trim();
+        overlay.index = 0;
+        overlay.scroll = 0;
+      }
+      return;
+    }
+    if (this.focus === 'composer') {
+      this.insertComposer(text.replace(/\r\n/g, '\n'));
+    }
   }
 
   private isEnter(key: KeyInfo): boolean {
@@ -2183,6 +2679,10 @@ export class TuiApp {
       return;
     }
 
+    if (this.focus !== 'composer' && !key.ctrl && !key.meta && (name === 'space' || str === ' ')) {
+      this.openCommandPalette();
+      return;
+    }
     if (this.focus !== 'composer' && !key.ctrl && !key.meta && str === '?') {
       this.openHelp();
       return;
@@ -3006,54 +3506,37 @@ export class TuiApp {
     }
   }
 
-  private handleDevicesKey(overlay: DevicesOverlay, str: string, _key: KeyInfo): void {
-    const agent = this.deviceAgent;
-    if (!agent) return;
-    const settings = agent.getSettings();
-    if (str === 'e') {
-      const next = !settings.enabled;
-      agent.updateSettings({ enabled: next });
-      this.setToast(next ? 'Remote control enabled; registering this device…' : 'Remote control disabled.', 'success');
-      overlay.devices = this.devices;
+  private handleDevicesKey(overlay: DevicesOverlay, str: string, key: KeyInfo): void {
+    const actions = this.deviceActionItems();
+    if (actions.length === 0) return;
+    if (overlay.index >= actions.length) overlay.index = actions.length - 1;
+    const name = key.name ?? '';
+    if (name === 'up' || str === 'k') {
+      overlay.index = Math.max(0, overlay.index - 1);
       return;
     }
-    if (str === 'a') {
-      if (!settings.enabled) {
-        this.setToast('Enable remote control first with e.', 'warning');
-        return;
-      }
-      if (!this.activeConversationId) {
-        this.setToast('Open or create a chat first, then attach this device.', 'warning');
-        return;
-      }
-      const attached = agent.toggleAttach(this.activeConversationId);
-      this.setToast(
-        attached
-          ? `This device is now shared with ${this.activeConversationId}.`
-          : `This device was detached from ${this.activeConversationId}.`,
-        'success'
-      );
+    if (name === 'down' || str === 'j') {
+      overlay.index = Math.min(actions.length - 1, overlay.index + 1);
       return;
     }
-    if (str === 's') {
-      this.openRemoteControlSettingsForm();
+    if (name === 'home' || str === 'g') {
+      overlay.index = 0;
       return;
     }
-    if (str === 'l') {
-      this.openText('Remote control activity', this.buildDeviceActivityText(), 'Esc close · clear from F8 Settings');
+    if (name === 'end' || str === 'G') {
+      overlay.index = actions.length - 1;
       return;
     }
-    if (str === 'x') {
-      agent.stopAll();
-      this.setToast('Stopped all remote calls and detached every chat.', 'success');
+    if (this.isEnter(key)) {
+      this.runDeviceAction(actions[overlay.index].id);
       return;
     }
-    if (str === 'r') {
-      agent.refreshRegistration();
-      overlay.devices = this.devices;
-      this.setToast('Refreshing device status…', 'info', 1500);
-      return;
-    }
+    if (str === 'e') this.runDeviceAction(this.deviceAgent?.getSettings().enabled ? 'disable' : 'enable');
+    else if (str === 'a') this.runDeviceAction('attach');
+    else if (str === 's') this.runDeviceAction('settings');
+    else if (str === 'l') this.runDeviceAction('activity');
+    else if (str === 'x') this.runDeviceAction('stop');
+    else if (str === 'r') this.runDeviceAction('refresh');
   }
 
   private openWelcomeOverlay(errorMessage?: string): void {
@@ -3193,14 +3676,22 @@ export class TuiApp {
     const content = [
       'Ensemble CLI — full-screen TUI',
       '',
+      'Layout, mouse & 60% keyboards',
+      '  Header chips are clickable: title, connection/model/options, device status, and ☰ Actions.',
+      '  Mouse: click sidebar chats / "+ New chat", the composer, overlay rows and buttons (Save/Cancel);',
+      '  use the wheel to scroll the chat and sidebar.',
+      '  No F-row keys required: open the searchable Actions palette with Ctrl+K anywhere, Space in',
+      '  NORMAL sidebar/chat, : in normal mode, or by clicking ☰ Actions in the header.',
+      '  Messages use role headers (You / Ensemble · model) and dim horizontal separators between turns.',
+      '',
       'Modes & focus',
-      '  INSERT · COMPOSER   Type messages; Enter sends/queues; Alt+Enter or Ctrl+J inserts newline; Esc returns to normal mode.',
-      '  NORMAL · SIDEBAR    j/k move, gg/G top/bottom, Enter open, l open & read, i compose.',
-      '  NORMAL · CHAT       j/k scroll, gg/G top/bottom, h sidebar, l/i compose, Esc cancel turn or compose.',
+      '  INSERT · COMPOSER   Type; Enter send/queue; Alt+Enter/Ctrl+J newline; Esc → normal chat.',
+      '  NORMAL · SIDEBAR    j/k move, gg/G top/bottom, Enter open/new, l open & read, i compose.',
+      '  NORMAL · CHAT       j/k scroll, gg/G top/bottom, h sidebar, l/i compose, Esc cancel/compose.',
       '  Tab / Shift+Tab     Cycle focus: composer → sidebar → chat.',
       '',
       'Sidebar (normal)',
-      '  The "+ New chat [n]" button is always visible at the top of the sidebar; select it and press Enter or press n.',
+      '  The "+ New chat [n]" row is always visible at the top; select it and press Enter, or press n.',
       '  j/k or ↑↓           Move selection (includes New chat)',
       '  gg / G              Top / bottom',
       '  Enter               Open selected / start new chat',
@@ -3208,7 +3699,7 @@ export class TuiApp {
       '  n                   New chat',
       '  /                   Filter conversations',
       '  P                   Filter by project',
-      '  p / r / d / e / c   Pin, rename, delete, end, cancel turn',
+      '  p / r / d / e / c   Pin, rename, delete, end session, cancel turn',
       '',
       'Chat (normal)',
       '  j/k or ↑↓           Scroll down / up',
@@ -3216,38 +3707,36 @@ export class TuiApp {
       '  PgUp / PgDn         Page scroll',
       '  h                   Focus sidebar',
       '  l / i               Focus composer',
-      '  : or Ctrl+K         Command palette (all actions/screens)',
+      '  Space / : / Ctrl+K  Actions palette (every action and screen)',
       '  ? or F1             This help',
       '',
-      'Overlay lists & pickers',
-      '  j/k or ↑↓           Move selection (type to search in searchable pickers)',
+      'Composer (insert)',
+      '  Enter               Send (queues while a reply is streaming)',
+      '  Alt+Enter / Ctrl+J  Insert newline',
+      '  Esc                 Cancel active turn, or return to normal chat',
+      '  /                   ACP slash commands and custom prompt /slug commands',
+      '',
+      'Overlays, pickers & forms',
+      '  j/k or ↑↓           Move selection / field (type to search in searchable pickers)',
       '  gg / G              First / last item',
-      '  Enter               Choose / toggle',
-      '  Esc                 Close/cancel',
+      '  Enter               Choose / toggle / next field',
+      '  Ctrl+S              Save form (mouse: click [ Save ] or [ Cancel ])',
+      '  Esc                 Close / cancel',
+      '  Files overlay: Enter open/edit, Backspace parent, n file, m folder, u upload, d delete, r refresh.',
+      '  Approval/permission: j/k choose option, Enter confirm, y allow once, a allow always/chat, n/Esc deny.',
       '',
-      'Global keys',
-      '  F2                  Model / agent picker',
-      '  F3                  Chat settings (policy, thinking, ACP mode, MCP, project, title, share, compact, edit/retry)',
-      '  F4                  Devices & Remote Control',
-      '  F5                  Workspace files',
-      '  F6                  Artifacts',
-      '  F7                  Context usage & runtime details',
-      '  F8                  Settings (server/account, defaults, color, remote control, personal resources, admin)',
-      '  F9                  Admin panel (administrators)',
-      '  Ctrl+R              Refresh data',
-      '  Ctrl+B              Toggle sidebar',
-      '  Ctrl+Q              Quit',
+      'Remote device control',
+      '  Open the header device status chip, Actions → Devices & remote control, or F4.',
+      '  Choose "Enable remote control & share this chat" to register and attach this chat in one step.',
+      '  Wait for "registered and online"; the header then shows ◉ remote active.',
+      '  The Devices screen lists actions: Disable, Share/Detach this chat, Remote control settings,',
+      '  Activity log, Stop all calls & detach all chats, Refresh status. Select with j/k or click, Enter run.',
+      '  Capabilities (shell, files, screen, input, apps, info), approval mode, working directory and',
+      '  command allowlist live in Remote control settings. Calls stream in Activity; risky ones ask approval.',
       '',
-      'Messages are shown in bordered cards: each card starts with a role header (You / Ensemble · model)',
-      'and ends with a bottom border, so message boundaries are always visible.',
-      '',
-      'Remote Device Control',
-      '  Off by default. Enable in F4 or F8 → Remote control settings.',
-      '  Configure capabilities (shell, files, screen, input, apps, info), approval mode, working directory',
-      '  and command allowlist. Attach per conversation with "Share this device" (F4 → a or F3).',
-      '  Tool calls stream to the Activity log; risky calls show an approval modal.',
-      '',
-      'All CLI and server configuration is available in F8 Settings / F9 Admin panel.',
+      'Optional F-key shortcuts (all available from the Actions palette)',
+      '  F2 Model/agent · F3 Chat settings · F4 Devices · F5 Files · F6 Artifacts · F7 Context',
+      '  F8 Settings · F9 Admin panel · Ctrl+R Refresh · Ctrl+B Toggle sidebar · Ctrl+Q Quit',
     ].join('\n');
     this.openText('Help & Vim keys', content, 'j/k scroll · gg/G top/bottom · Esc close');
   }
@@ -3460,6 +3949,9 @@ export class TuiApp {
           permissionPolicy: this.selectedPolicy,
           thinkingLevel: this.selectedThinking,
         });
+        if (this.deviceAgent?.getSettings().enabled && this.deviceAgent.isRegistered()) {
+          this.deviceAgent.attach(created.id);
+        }
       }
       const conversationId = this.activeConversationId!;
       const queueMode = this.activeTurn || Boolean(this.chat?.isTurnActive);
@@ -3482,8 +3974,7 @@ export class TuiApp {
       if (!this.chat) throw new Error('Chat session is not ready.');
       this.activeTurn = true;
       this.activeTurnStartedAt = Date.now();
-      this.cancelling = false;
-      try {
+        try {
         const result = await this.chat.sendPrompt(content, {
           modelEntryId: this.selectedModelId,
           permissionPolicy: this.selectedPolicy,
@@ -3495,8 +3986,7 @@ export class TuiApp {
         else if (result.stopReason === 'cancelled') this.setToast('Turn cancelled.', 'warning');
       } finally {
         this.activeTurn = false;
-        this.cancelling = false;
-        this.progress = null;
+            this.progress = null;
         this.activeTurnStartedAt = 0;
         void this.refreshConversations();
       }
@@ -3508,7 +3998,6 @@ export class TuiApp {
       this.setToast('No active reply to cancel.', 'info', 1500);
       return;
     }
-    this.cancelling = true;
     this.setToast('Cancelling…', 'warning', 1500);
     if (this.chat?.cancel()) return;
     if (this.ws?.isOpen) {
@@ -3691,6 +4180,9 @@ export class TuiApp {
             permissionPolicy: this.selectedPolicy,
             thinkingLevel: this.selectedThinking,
           });
+          if (this.deviceAgent?.getSettings().enabled && this.deviceAgent.isRegistered()) {
+            this.deviceAgent.attach(created.id);
+          }
         }
         const filename = basename(path);
         const attachment = await this.api.uploadConversationAttachment(
@@ -4259,6 +4751,10 @@ export class TuiApp {
     if (!agent) return;
     if (!agent.getSettings().enabled) {
       this.setToast('Enable remote control first (F4 → e or F8 → Remote control settings).', 'warning');
+      return;
+    }
+    if (!agent.isRegistered()) {
+      this.setToast('Device is still registering — wait until it says ready.', 'warning');
       return;
     }
     if (!this.activeConversationId) {
