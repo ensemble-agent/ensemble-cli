@@ -39,7 +39,7 @@ irm https://raw.githubusercontent.com/ensemble-agent/ensemble-cli/main/scripts/i
 
 The installers download the matching binary for your OS/architecture from the latest [GitHub release](https://github.com/ensemble-agent/ensemble-cli/releases), verify `SHA256SUMS`, and install `ensemble` to `~/.local/bin` (Windows: `%LOCALAPPDATA%\ensemble\bin`). Linux and macOS are supported on x64 and arm64; Windows is supported on x64 and arm64.
 
-- Pin a release: `ENSEMBLE_VERSION=v0.2.1`
+- Pin a release: `ENSEMBLE_VERSION=v0.2.2`
 - Choose an install directory: `ENSEMBLE_INSTALL_DIR=/usr/local/bin` (writable locations; use `sudo` only if needed)
 - Use a mirror: `ENSEMBLE_BASE_URL=https://mirror.example/ensemble-cli/releases`
 
@@ -47,7 +47,7 @@ Example with overrides:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ensemble-agent/ensemble-cli/main/scripts/install.sh \
-  | ENSEMBLE_VERSION=v0.2.1 ENSEMBLE_INSTALL_DIR="$HOME/.local/bin" sh
+  | ENSEMBLE_VERSION=v0.2.2 ENSEMBLE_INSTALL_DIR="$HOME/.local/bin" sh
 ```
 
 If the install directory is not on `PATH`, the installer prints the `export PATH=...` line to add.
@@ -95,41 +95,52 @@ If you pass `--server` to `login`/`register` and no default server is configured
 
 ## Full-screen TUI
 
-Running `ensemble` on a TTY opens the full-screen TUI (`ensemble tui` is the explicit command). It uses an alternate screen and is fully keyboard driven.
+Running `ensemble` on a TTY opens the full-screen TUI (`ensemble tui` is the explicit command). It uses the alternate screen and works with both keyboard and mouse.
 
 ```text
- ⣠⡴⠶⢦⣄   Ensemble CLI  ● connected  ● device ready
-⠛⣁⡴⠶⢦⣈⠛  Many agents. One workspace.  ·  http://localhost:3001  ·  alice (admin)
-⠛⣉⣤⠶⣤⣉⠛  My chat · conv_abc123 · Ensemble Sandbox Pro · ask · thinking high
-⠟⠉   ⠉⠻  ctx 656/128,000 (1%)
+ Ensemble / My chat                  ● connected · Ensemble Sandbox Pro · ask · high · ctx 1% · ◉ remote active · ☰ Actions
+ Chats (3)                  │  ❯ You · 21:33
+  + New chat              n │  Analyze the failing test
+   ● My chat             now│  ────────────────────────────────────────────────────────────────────
+   ○ Release notes      2h  │
+                            │  ● Ensemble · Ensemble Sandbox Pro · 21:33
+                            │  ✓ Inspect workspace file (fs/read_text_file) — completed
+                            │  Here is what I found…
+                            │
+                            │  ────────────────────────────────────────────────────────────────────
+                            │
+                            │  ▌ Type a message…
+ INSERT  Enter send · Alt+Enter newline · Esc normal · Tab pane · / slash · ? help
 ```
 
-The header mark is a high-resolution Braille render of the real three-layer stacked-chevron mark from `assets/icon.svg`, colored with the mint → cyan → indigo brand gradient.
+The header is a single line with clickable chips: the conversation title, connection/model/options/context, the device status chip, and `☰ Actions`. The sidebar keeps `+ New chat` visible at the top. Messages have a role header (`You` or `Ensemble · model`) and a dim horizontal separator between turns instead of nested boxes. On a new/empty chat, the stacked-chevron Braille mark from `assets/icon.svg` is rendered with the mint → cyan → indigo brand gradient. The one-line footer always shows the current mode (`INSERT`, `NORMAL`, `OVERLAY`) and its most useful keys.
 
-### Vim-style keybindings & modes
+### Keyboard, 60% layouts & mouse
 
-The footer always shows your current mode/focus badge (`INSERT · COMPOSER`, `NORMAL · SIDEBAR`, `NORMAL · CHAT`) plus the most useful keys for that pane. Press `?` or `F1` anytime for the full help sheet, or `:` / `Ctrl+K` for the searchable command palette.
+The TUI is keyboard-first and fully usable without function-row keys. Every screen and action is available from the searchable **Actions palette**: press `Ctrl+K` anywhere, or press `Space` / `:` in normal sidebar/chat mode, or click `☰ Actions` in the header. `?` or `F1` opens the in-app help.
 
-**Global**
+**Mouse**
+
+- Click header chips (`☰ Actions`, device status), sidebar conversations, `+ New chat`, and the composer to focus it.
+- Scroll the mouse wheel over the chat or sidebar.
+- Click rows in pickers/devices/files, option rows in permission/approval modals, and `[ Save ]` / `[ Cancel ]` in forms.
+
+**Modes & focus**
 
 | Key | Action |
 | --- | --- |
 | `Tab` / `Shift+Tab` | Cycle focus: composer → sidebar → chat |
-| `:`, `Ctrl+K` | Command palette (search every action and screen) |
-| `?`, `F1` | Help and full key reference |
-| `F2` | Model / agent picker |
-| `F3` | Chat settings (policy, thinking, ACP mode, MCP, project, title, share, pin, compact, queue, edit/retry, end, delete) |
-| `F4` | Devices & Remote Control |
-| `F5` | Workspace files |
-| `F6` | Artifacts |
-| `F7` | Context usage & runtime details |
-| `F8` | Settings hub |
-| `F9` | Admin panel (administrators) |
+| `Ctrl+K` | Actions palette from anywhere (search every action and screen) |
+| `Space` / `:` | Actions palette in normal sidebar/chat mode |
+| `?` / `F1` | Help and full key reference |
+| `Esc` | Composer → normal chat; in normal chat cancel turn or return to composer; close overlays |
 | `Ctrl+R` / `Ctrl+B` / `Ctrl+Q` | Refresh / toggle sidebar / quit |
+
+Optional F-key shortcuts: `F2` Model/agent, `F3` Chat settings, `F4` Devices, `F5` Workspace files, `F6` Artifacts, `F7` Context/runtime, `F8` Settings, `F9` Admin panel. All of them are also in the Actions palette.
 
 **Sidebar (`NORMAL · SIDEBAR`)**
 
-The **`+ New chat [n]`** button is always visible and selectable at the top of the sidebar.
+The **`+ New chat [n]`** row is always visible at the top of the sidebar.
 
 | Key | Action |
 | --- | --- |
@@ -146,7 +157,7 @@ The **`+ New chat [n]`** button is always visible and selectable at the top of t
 
 **Chat (`NORMAL · CHAT`)**
 
-Messages render in **bordered cards** with a role header (`You` or `Ensemble · model`) and a closing border, so message boundaries are always obvious.
+Each turn starts with a role header and is separated from the next by a dim rule; message boundaries stay obvious without boxed cards.
 
 | Key | Action |
 | --- | --- |
@@ -155,8 +166,8 @@ Messages render in **bordered cards** with a role header (`You` or `Ensemble · 
 | `PgUp` / `PgDn` | Page scroll |
 | `h` | Focus sidebar |
 | `l` / `i` | Focus composer (`INSERT`) |
+| `Space` / `:` / `Ctrl+K` | Actions palette |
 | `Esc` | Cancel active turn, or return to composer when idle |
-| `:` / `?` | Command palette / help |
 
 **Composer (`INSERT · COMPOSER`)**
 
@@ -164,18 +175,19 @@ Messages render in **bordered cards** with a role header (`You` or `Ensemble · 
 | --- | --- |
 | `Enter` | Send (queues while a reply is streaming) |
 | `Alt+Enter` / `Ctrl+J` | Insert newline |
-| `Esc` | Return to `NORMAL · CHAT` without clearing your draft |
+| `Esc` | Cancel active turn, or return to `NORMAL · CHAT` without clearing your draft |
 | `Tab` / `Shift+Tab` | Change pane |
 | `/` | ACP slash commands and custom prompt `/slug` commands |
 
-**Overlays, pickers & files**
+**Overlays, pickers, forms & files**
 
 | Key | Action |
 | --- | --- |
-| `j` / `k` or `↑`/`↓` | Move selection (type to search in searchable pickers) |
+| `j` / `k` or `↑`/`↓` | Move selection / field (type to search in searchable pickers) |
 | `gg` / `G` | First / last item |
-| `Enter` | Choose / confirm |
-| `Esc` | Close / cancel |
+| `Enter` | Choose / toggle / confirm / next field |
+| `Ctrl+S` | Save form (or click `[ Save ]`; `[ Cancel ]` / `Esc` cancels) |
+| Forms | `Tab` / `Shift+Tab` or `↑`/`↓` move between fields |
 | Files overlay | `Enter` open/edit · `Backspace` parent · `n` file · `m` folder · `u` upload · `d` delete · `r` refresh |
 | Permission / device approval | `j`/`k` choose · `Enter` confirm · `y` allow once · `a` allow always/for chat · `n` deny · `Esc` cancel/deny |
 
@@ -191,15 +203,16 @@ Messages render in **bordered cards** with a role header (`You` or `Ensemble · 
 
 The TUI can act as a local Ensemble device for the server's remote-control protocol (`docs/device-control.md` in the Ensemble repository). It is **off by default**.
 
-1. Open `F4` (Devices) or `F8` → Remote control settings.
-2. Enable **Allow this device to be controlled**, configure capabilities (shell, files, screen, input, apps, info), approval mode, working directory, and command allowlist.
-3. Attach the device to the active chat with `a` in `F4` (or `F3` → Share this device, or `Ctrl+K` → Remote control settings). The header shows `◉ remote control active` while attached.
-4. When a model calls a device tool, the TUI shows a **Remote device approval** modal:
+1. Open **Devices & Remote Control** from the header device chip (`○ device off`), `☰ Actions` → `Devices & remote control`, or `F4`.
+2. Choose **Enable remote control & share this chat**. The device registers, and the active chat is attached automatically once registration succeeds; the header changes to `◉ remote active` after the server confirms the attachment.
+3. To share or detach later, open Devices and choose **Share this chat with this device** / **Detach this device from this chat**. The screen lists the registered/online status and the chats currently shared with the device. You can also manage capabilities (shell, files, screen, input, apps, info), approval mode, working directory, and command allowlist from **Remote control settings**.
+4. When a model calls a device tool, the call streams into the **Activity log** and risky actions open a **Remote device approval** modal:
    - `Allow once` (`y`)
    - `Allow for this chat` (`a`) — remembers the tool + command token for this conversation
    - `Deny` (`n`, default selection) — 120s timeout denies automatically
+5. **Stop all calls & detach all chats** cancels in-flight calls and detaches every chat.
 
-Approval modes: `confirm_risky` (default), `approve_all`, and `full_trust`. Dangerous shell patterns always require approval in `confirm_risky`; files writes/downloads outside the working directory and deletes/app launches also require approval. Device settings are stored in `device.json` (mode `0600`); the last 500 calls are recorded in the local activity log (`F4` → `l`) with tool, args, decision, status, and duration. `x` / Stop all cancels in-flight calls and detaches every chat.
+Approval modes: `confirm_risky` (default), `approve_all`, and `full_trust`. Dangerous shell patterns always require approval in `confirm_risky`; file writes/downloads outside the working directory and deletes/app launches also require approval. Device settings are stored in `device.json` (mode `0600`); the last 500 calls are recorded in the local activity log. Local attachment state is reconciled with the server's `device_state` updates so the TUI never shows a chat as shared unless the server accepted it.
 
 The device advertises the tools supported by the current host: `device_info`, `shell_exec`, `fs_list`, `fs_read`, `fs_write`, `fs_delete`, `fs_download`, `app_launch`, and screen/input controls when a supported capture/input backend is available (`screen_capture`, `input_click`, `input_type`, `input_key`, `input_scroll`, `input_drag`). The server verifies registration, attachment, and tenant ownership; approvals and capability/scope checks are enforced locally on the device.
 
